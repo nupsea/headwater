@@ -11,7 +11,19 @@ Project = a business goal; data sources are a shared pool; certification is evid
 per-answer, and **fails closed** ("the badge is sacred"). Full statement:
 [HEADWATER2_VISION.md](HEADWATER2_VISION.md).
 
-## Current direction — the Reasoning Engine (canonical, build these)
+## Current direction (2026-12-21) — One Badge, Measured (build this)
+
+| Doc | Role |
+|---|---|
+| [HEADWATER_CTO_REVIEW.md](HEADWATER_CTO_REVIEW.md) | **Review.** Findings F1–F10, owner questions, decision gate. Read first. |
+| [HEADWATER_IMPLEMENTATION_PLAN.md](HEADWATER_IMPLEMENTATION_PLAN.md) | **Plan.** P0 clean-up → P1 one trust core (`headwater/trust/`) → P2 benchmark with planted defects → P3 thin MCP server → P4 five user sessions and the gate. Tickets, interfaces, acceptance. |
+| [HEADWATER_CONTEXT_SERVER.md](HEADWATER_CONTEXT_SERVER.md) | MCP server proposal. Only the 3-tool subset is in the plan (P3). The rest waits for the gate. |
+
+Frozen until the gate: new comprehension work, new connectors, graph backends, new UI
+features, multi-source projects. The reasoning-engine docs below stay as reference; their
+remaining phases (P2–P4 of that plan) are paused.
+
+## Previous direction — the Reasoning Engine (reference; remaining phases paused)
 
 The engine reframe: a stateful **reasoning graph** (control plane) over a persistent
 **knowledge projection** (data plane); every fact has provenance; recompute is **surgical**;
