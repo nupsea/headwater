@@ -11,8 +11,16 @@ from typer.testing import CliRunner
 from headwater.cli.hw2 import app
 from headwater.core.config import get_settings
 from headwater.core.store import HeadwaterStore
+from headwater.services.h2_pipeline import finalize_project_answers
 
 runner = CliRunner()
+
+
+class _ApprovingJudge:
+    async def analyze(self, prompt: str, system: str = "") -> dict:
+        return {"verdict": "certified", "confidence": 0.9, "reasons": ["stub"]}
+
+
 SAMPLE_DATA = str(Path(__file__).resolve().parents[2] / "data" / "sample")
 RADIOLOGY_DATA = str(Path(__file__).resolve().parents[2] / "data" / "radiology")
 
@@ -29,14 +37,12 @@ def _setup_certified_question(tmp_path: Path, source_path: str, source_name: str
         "--goal", goal,
     ])
     runner.invoke(app, ["resolve", "--project-id", project_id])
-    # Certification fails closed on uncomputed insight evidence, so the EDA
-    # battery must run before readiness for anything to certify.
-    runner.invoke(app, ["eda", "run", "--project-id", project_id])
-    runner.invoke(app, ["readiness", "--project-id", project_id])
 
     store = HeadwaterStore(tmp_path / "h2_metadata.db")
     store.init()
     try:
+        # A badge needs an executed answer and a judge's approval, not checks alone.
+        finalize_project_answers(store, project_id, provider=_ApprovingJudge())
         questions = store.list_questions(project_id)
         for q in questions:
             v = store.get_readiness_verdict(f"{q['id']}:verdict:latest")
@@ -136,7 +142,7 @@ class TestNullRateDemotion:
                 "Analyse inspection scores over time",
             )
             if not certified_qid:
-                pytest.skip("No certified question available for this fixture")
+                pytest.fail("No certified question available for this fixture")
 
             store = HeadwaterStore(tmp_path / "h2_metadata.db")
             store.init()
@@ -145,7 +151,7 @@ class TestNullRateDemotion:
                 q = store.get_question(certified_qid)
                 needed = q["question"].get("needed_columns") or []
                 if not needed:
-                    pytest.skip("No needed columns for certified question")
+                    pytest.fail("No needed columns for certified question")
 
                 first_col = needed[0]
                 table_name, col_name = first_col.split(".", 1)
@@ -177,7 +183,7 @@ class TestNullRateDemotion:
                 "Analyse inspection scores over time",
             )
             if not certified_qid:
-                pytest.skip("No certified question available")
+                pytest.fail("No certified question available")
 
             store = HeadwaterStore(tmp_path / "h2_metadata.db")
             store.init()
@@ -185,7 +191,7 @@ class TestNullRateDemotion:
                 q = store.get_question(certified_qid)
                 needed = q["question"].get("needed_columns") or []
                 if not needed:
-                    pytest.skip("No needed columns")
+                    pytest.fail("No needed columns")
                 table_name, col_name = needed[0].split(".", 1)
                 _inject_null_drift(store, "sample", table_name, col_name)
 
@@ -193,7 +199,7 @@ class TestNullRateDemotion:
                 report = evaluate_and_certify(store, "cert_persist")
 
                 if not report.demotions:
-                    pytest.skip("Demotion did not occur — column may not be needed")
+                    pytest.fail("Demotion did not occur — column may not be needed")
 
                 verdict = store.get_readiness_verdict(f"{certified_qid}:verdict:latest")
                 assert verdict is not None
@@ -215,7 +221,7 @@ class TestNullRateDemotion:
                 "Analyse inspection scores over time",
             )
             if not certified_qid:
-                pytest.skip("No certified question available")
+                pytest.fail("No certified question available")
 
             store = HeadwaterStore(tmp_path / "h2_metadata.db")
             store.init()
@@ -223,7 +229,7 @@ class TestNullRateDemotion:
                 q = store.get_question(certified_qid)
                 needed = q["question"].get("needed_columns") or []
                 if not needed:
-                    pytest.skip("No needed columns")
+                    pytest.fail("No needed columns")
                 table_name, col_name = needed[0].split(".", 1)
                 _inject_null_drift(store, "sample", table_name, col_name)
 
@@ -231,7 +237,7 @@ class TestNullRateDemotion:
                 report = evaluate_and_certify(store, "cert_card")
 
                 if not report.demotions:
-                    pytest.skip("Demotion did not occur")
+                    pytest.fail("Demotion did not occur")
 
                 items = store.list_resolve_items("cert_card")
                 revocation_cards = [
@@ -256,7 +262,7 @@ class TestNullRateDemotion:
                 "Analyse inspection scores over time",
             )
             if not certified_qid:
-                pytest.skip("No certified question available")
+                pytest.fail("No certified question available")
 
             store = HeadwaterStore(tmp_path / "h2_metadata.db")
             store.init()
@@ -264,7 +270,7 @@ class TestNullRateDemotion:
                 q = store.get_question(certified_qid)
                 needed = q["question"].get("needed_columns") or []
                 if not needed:
-                    pytest.skip("No needed columns")
+                    pytest.fail("No needed columns")
                 table_name, col_name = needed[0].split(".", 1)
                 _inject_null_drift(store, "sample", table_name, col_name)
 
@@ -272,7 +278,7 @@ class TestNullRateDemotion:
                 report = evaluate_and_certify(store, "cert_decision")
 
                 if not report.demotions:
-                    pytest.skip("Demotion did not occur")
+                    pytest.fail("Demotion did not occur")
 
                 decisions = store.list_decisions("question", certified_qid)
                 demotions = [d for d in decisions if d["action"] == "demoted"]
@@ -341,7 +347,7 @@ class TestVocabularyDriftDetection:
                 "Analyse inspection scores over time",
             )
             if not certified_qid:
-                pytest.skip("No certified question available")
+                pytest.fail("No certified question available")
 
             store = HeadwaterStore(tmp_path / "h2_metadata.db")
             store.init()
@@ -367,7 +373,7 @@ class TestVocabularyDriftDetection:
                         break
 
                 if not injected:
-                    pytest.skip("Could not find an unrelated column to inject drift")
+                    pytest.fail("Could not find an unrelated column to inject drift")
 
                 report_after = evaluate_and_certify(store, "cert_vocab2")
                 # Must NOT be demoted: the drift is on an unrelated column
@@ -409,7 +415,7 @@ class TestCLICertify:
                 "Analyse inspection scores over time",
             )
             if not certified_qid:
-                pytest.skip("No certified question available")
+                pytest.fail("No certified question available")
 
             store = HeadwaterStore(tmp_path / "h2_metadata.db")
             store.init()
@@ -417,7 +423,7 @@ class TestCLICertify:
                 q = store.get_question(certified_qid)
                 needed = q["question"].get("needed_columns") or []
                 if not needed:
-                    pytest.skip("No needed columns")
+                    pytest.fail("No needed columns")
                 table_name, col_name = needed[0].split(".", 1)
                 _inject_null_drift(store, "sample", table_name, col_name)
             finally:

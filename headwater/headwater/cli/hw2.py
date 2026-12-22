@@ -269,7 +269,7 @@ def readiness(
 
     store = _open_h2_store(store_path)
     try:
-        report = evaluate_project_readiness(store, project_id)
+        report = evaluate_project_readiness(store, project_id, actor="cli")
     finally:
         store.close()
 
@@ -277,6 +277,7 @@ def readiness(
     console.print(
         f"  Certified: {report.certified_count}  |  "
         f"Draft: {report.draft_count}  |  "
+        f"Demoted: {report.demoted_count}  |  "
         f"Cannot answer: {report.cannot_answer_count}"
     )
     console.print()
@@ -393,7 +394,7 @@ def certify(
 
     store = _open_h2_store(store_path)
     try:
-        report = evaluate_and_certify(store, project_id)
+        report = evaluate_and_certify(store, project_id, actor="cli")
     finally:
         store.close()
 

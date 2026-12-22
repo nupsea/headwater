@@ -16,18 +16,21 @@ holds metadata, and DuckDB runs the analysis. Status: working prototype, no exte
 > Every listed check passed on source snapshot S at time T, under policy version P.
 > It does **not** mean the answer is true.
 
-This is the definition the project is building toward. Today the badge falls short of it, and
-[the current plan](design/HEADWATER_IMPLEMENTATION_PLAN.md) fixes that in phase P1:
+One function decides this state for readiness, answers and re-checks alike. It needs all of:
 
-- Readiness and answers compute the state with two different rules, so they can disagree.
-- SQL that you promote from the query console can be certified without any column checks.
-- No policy version is recorded yet.
+- every evidence check passed, on the columns and joins read from the SQL itself, including SQL
+  you promote from the query console (missing evidence is never a pass);
+- the query ran and returned rows;
+- the local LLM judge approved the answer.
 
-Until P1 is done, treat "Certified" as a prompt to look, not as a guarantee.
+Each change of state is kept in a history with its reasons, policy version and snapshot.
+A badge that is lost shows as "Re-verify" until the answer certifies again.
 
 ## Known limits
 
 - **One source per project.** Only the first source linked to a project is checked.
+- **SQL that cannot be fully traced stays a draft**, for example `SELECT COUNT(*)` with no
+  column, unknown functions, and joins on anything but column equality.
 - **No measured accuracy.** The false-certification rate is unknown until the P2 benchmark.
 - **No authentication.** `make app` and `make api` listen on all network interfaces. Use them
   on a trusted network only.

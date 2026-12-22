@@ -119,6 +119,11 @@ def draft_project_answers(
             snapshot_id=snapshot_id,
         )
 
+        # The stored state was decided for the stored SQL. New SQL starts as a draft.
+        previous = store.get_answer_artifact(f"{question['id']}:answer:latest")
+        if draft.state == "certified" and (previous or {}).get("sql_text") != draft.sql_text:
+            draft.state = "draft"
+
         store.upsert_answer_artifact(
             f"{question['id']}:answer:latest",
             question_id=question["id"],

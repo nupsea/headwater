@@ -182,6 +182,25 @@ CREATE TABLE IF NOT EXISTS readiness_verdicts (
 CREATE INDEX IF NOT EXISTS idx_readiness_verdicts_question
     ON readiness_verdicts(question_id, updated_at DESC);
 
+-- Append-only history of trust decisions (headwater/trust/ledger.py).
+CREATE TABLE IF NOT EXISTS trust_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    question_id TEXT NOT NULL REFERENCES questions(id),
+    state TEXT NOT NULL,
+    policy_version TEXT NOT NULL,
+    snapshot_id TEXT,
+    inputs_hash TEXT NOT NULL,
+    contracts_json TEXT NOT NULL,
+    execution_json TEXT,
+    judge_json TEXT,
+    reasons_json TEXT NOT NULL DEFAULT '[]',
+    actor TEXT NOT NULL DEFAULT 'engine',
+    decided_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trust_decisions_question
+    ON trust_decisions(question_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS answer_artifacts (
     id TEXT PRIMARY KEY,
     question_id TEXT NOT NULL REFERENCES questions(id),
@@ -323,7 +342,12 @@ class HeadwaterStore:
         ]
         if qids:
             marks = ",".join("?" * len(qids))
-            for tbl in ("readiness_contracts", "readiness_verdicts", "answer_artifacts"):
+            for tbl in (
+                "trust_decisions",
+                "readiness_contracts",
+                "readiness_verdicts",
+                "answer_artifacts",
+            ):
                 self.con.execute(
                     f"DELETE FROM {tbl} WHERE question_id IN ({marks})", qids
                 )
@@ -351,6 +375,7 @@ class HeadwaterStore:
             return
         marks = ",".join("?" * len(question_ids))
         for tbl in (
+            "trust_decisions",
             "readiness_contracts",
             "readiness_verdicts",
             "answer_artifacts",
@@ -1105,6 +1130,55 @@ class HeadwaterStore:
         rows = self.con.execute(
             "SELECT * FROM readiness_verdicts WHERE question_id = ? ORDER BY updated_at DESC, id",
             (question_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def insert_trust_decision(
+        self,
+        *,
+        project_id: str,
+        question_id: str,
+        state: str,
+        policy_version: str,
+        snapshot_id: str | None,
+        inputs_hash: str,
+        contracts: list[dict[str, Any]],
+        execution: dict[str, Any] | None,
+        judge: dict[str, Any] | None,
+        reasons: list[str],
+        actor: str,
+        decided_at: str,
+    ) -> None:
+        """Append one row to the trust history. Rows are never updated."""
+        self.con.execute(
+            """
+            INSERT INTO trust_decisions (
+                project_id, question_id, state, policy_version, snapshot_id, inputs_hash,
+                contracts_json, execution_json, judge_json, reasons_json, actor, decided_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project_id,
+                question_id,
+                state,
+                policy_version,
+                snapshot_id,
+                inputs_hash,
+                _json(contracts),
+                _json(execution) if execution else None,
+                _json(judge) if judge else None,
+                _json(reasons),
+                actor,
+                decided_at,
+            ),
+        )
+        self.con.commit()
+
+    def list_trust_decisions(self, question_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.con.execute(
+            "SELECT * FROM trust_decisions WHERE question_id = ? ORDER BY id DESC LIMIT ?",
+            (question_id, limit),
         ).fetchall()
         return [dict(row) for row in rows]
 

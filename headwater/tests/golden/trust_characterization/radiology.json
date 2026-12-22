@@ -15,11 +15,15 @@
   },
   "radiology:user:65b8855e": {
     "title": "User SQL: count per group",
-    "needed_columns": [],
-    "readiness": "certified",
-    "not_passed": [],
-    "answer_fast": "pending",
-    "answer_judged": "certified"
+    "needed_columns": [
+      "exams.modality"
+    ],
+    "readiness": "draft",
+    "not_passed": [
+      "no_misleading"
+    ],
+    "answer_fast": "doubtful",
+    "answer_judged": "doubtful"
   },
   "radiology:week-over-week": {
     "title": "Has total exam duration changed week-over-week?",

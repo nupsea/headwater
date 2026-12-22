@@ -52,7 +52,24 @@ def test_delete_project_cascades_but_spares_source_and_siblings(tmp_path):
         payload={},
     )
 
+    s.insert_trust_decision(
+        project_id="p_drop",
+        question_id="p_drop:q1",
+        state="draft",
+        policy_version="v",
+        snapshot_id=None,
+        inputs_hash="h",
+        contracts=[],
+        execution=None,
+        judge=None,
+        reasons=[],
+        actor="engine",
+        decided_at="2026-01-01T00:00:00+00:00",
+    )
+
     s.delete_project("p_drop")
+
+    assert s.list_trust_decisions("p_drop:q1") == []
 
     # The project and its derived rows are gone.
     assert s.get_project("p_drop") is None

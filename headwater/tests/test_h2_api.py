@@ -385,7 +385,11 @@ class TestH2PromoteQuery:
             answers = client.post("/api/h2/projects/promo_test/answer").json()["answers"]
             mine = [a for a in answers if a["question_id"] == qid]
             assert mine and mine[0]["row_count"] > 0
-            assert mine[0]["statistical_pass"] is True
+            # The join is valid. zone_id is a code nobody has defined, so grouping
+            # by it is flagged, and that is the only problem.
+            assert mine[0]["statistical_pass"] is False
+            problems = [r for r in mine[0]["trust"]["reasons"] if "judge" not in r.lower()]
+            assert len(problems) == 1 and "sites.zone_id" in problems[0], problems
         finally:
             get_settings.cache_clear()
 
@@ -404,10 +408,13 @@ class TestH2PromoteQuery:
             mine = [a for a in answers if a["question_id"] == qid]
             assert mine, "promoted query should appear in finalized answers"
             a = mine[0]
-            # The analyst's SQL is used verbatim, and it passes the statistical
-            # factor by virtue of executing cleanly (judge still gates certify).
+            # The analyst's SQL is used verbatim, and running cleanly earns nothing:
+            # SELECT * reads columns with problems, so the checks fail and say why.
             assert a["sql_text"] == user_sql
-            assert a["statistical_pass"] is True
+            assert a["row_count"] > 0
+            assert a["statistical_pass"] is False
+            assert a["trust"]["state"] == "draft"
+            assert a["trust"]["reasons"]
         finally:
             get_settings.cache_clear()
 

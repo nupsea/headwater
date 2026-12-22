@@ -5,7 +5,7 @@
       "sites.city",
       "zones.area_sq_miles"
     ],
-    "readiness": "certified",
+    "readiness": "draft",
     "not_passed": [],
     "answer_fast": "pending",
     "answer_judged": "certified"
@@ -16,23 +16,32 @@
       "inspections.score",
       "inspections.site_id"
     ],
-    "readiness": "certified",
+    "readiness": "draft",
     "not_passed": [],
     "answer_fast": "pending",
     "answer_judged": "certified"
   },
   "sample:user:3f49ec2a": {
     "title": "User SQL: mostly-null column",
-    "needed_columns": [],
-    "readiness": "certified",
-    "not_passed": [],
-    "answer_fast": "pending",
-    "answer_judged": "certified"
+    "needed_columns": [
+      "incidents.linked_program_id"
+    ],
+    "readiness": "draft",
+    "not_passed": [
+      "insight_confidence",
+      "no_blocking_gaps",
+      "structural_integrity"
+    ],
+    "answer_fast": "doubtful",
+    "answer_judged": "doubtful"
   },
   "sample:user:4237e550": {
     "title": "User SQL: clean aggregate",
-    "needed_columns": [],
-    "readiness": "certified",
+    "needed_columns": [
+      "inspections.inspection_type",
+      "inspections.score"
+    ],
+    "readiness": "draft",
     "not_passed": [],
     "answer_fast": "pending",
     "answer_judged": "certified"
@@ -43,7 +52,7 @@
       "inspections.inspection_date",
       "inspections.score"
     ],
-    "readiness": "certified",
+    "readiness": "draft",
     "not_passed": [],
     "answer_fast": "pending",
     "answer_judged": "certified"
@@ -54,7 +63,7 @@
       "inspections.inspection_type",
       "inspections.score"
     ],
-    "readiness": "certified",
+    "readiness": "draft",
     "not_passed": [],
     "answer_fast": "pending",
     "answer_judged": "certified"

@@ -1,6 +1,6 @@
 # Headwater — Design and Implementation Plan: "One Badge, Measured"
 
-Status: PLAN. Ready for implementation.
+Status: IN PROGRESS. P0 and P1 are implemented; P2 is next.
 Date: 2026-12-21.
 Style: ASD-STE100 Simplified Technical English. Code names stay as they are in the code.
 Input: `HEADWATER_CTO_REVIEW.md` (findings F1 to F10).

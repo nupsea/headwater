@@ -797,8 +797,8 @@ def get_resolve(project_id: str) -> list[dict[str, Any]]:
 
 
 def _rebuild_and_format(project_id: str) -> list[dict[str, Any]]:
-    from headwater.services.h2_readiness import _columns_with_satisfying_claim
     from headwater.services.h2_resolve import build_resolve_cards
+    from headwater.trust import columns_with_satisfying_claim
 
     store = _get_store()
     try:
@@ -810,7 +810,7 @@ def _rebuild_and_format(project_id: str) -> list[dict[str, Any]]:
     finally:
         store.close()
 
-    satisfied = _columns_with_satisfying_claim(claims)
+    satisfied = columns_with_satisfying_claim(claims)
     out: list[dict[str, Any]] = []
     for it in items:
         # Once an item is resolved or its column is satisfied, it's done — keep it
@@ -1015,6 +1015,7 @@ def promote_query(project_id: str, req: PromoteQueryRequest) -> dict[str, Any]:
     import hashlib
 
     from headwater.services.h2_execute import execute_one, materialize_source
+    from headwater.trust import extract_lineage
 
     title = req.title.strip()
     sql = req.sql.strip()
@@ -1041,6 +1042,14 @@ def promote_query(project_id: str, req: PromoteQueryRequest) -> dict[str, Any]:
         if result.error:
             raise HTTPException(status_code=422, detail=f"Query failed: {result.error}")
 
+        # What the SQL reads, for display and gap detection. The checks do not rely
+        # on this list: they read the SQL again each time.
+        catalog = {
+            t["name"]: [c["name"] for c in store.get_columns(source_name, t["name"])]
+            for t in store.get_tables(source_name)
+        }
+        needed_columns = sorted(extract_lineage(sql, catalog).columns)
+
         digest = hashlib.sha1(sql.encode("utf-8")).hexdigest()[:8]
         question_id = f"{project_id}:user:{digest}"
         store.upsert_question(
@@ -1050,7 +1059,7 @@ def promote_query(project_id: str, req: PromoteQueryRequest) -> dict[str, Any]:
             question={
                 "title": title,
                 "reason": "Promoted from the SQL console by an analyst.",
-                "needed_columns": [],
+                "needed_columns": needed_columns,
                 "col_roles": {},
                 "answerability": "answerable",
                 "user_sql": sql,
@@ -1076,10 +1085,11 @@ def promote_query(project_id: str, req: PromoteQueryRequest) -> dict[str, Any]:
 @router.post("/projects/{project_id}/readiness")
 def evaluate_readiness(project_id: str) -> dict[str, Any]:
     from headwater.services.h2_readiness import evaluate_project_readiness
+    from headwater.services.h2_trust import trust_envelope
 
     store = _get_store()
     try:
-        report = evaluate_project_readiness(store, project_id)
+        report = evaluate_project_readiness(store, project_id, actor="api")
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     finally:
@@ -1091,6 +1101,7 @@ def evaluate_readiness(project_id: str) -> dict[str, Any]:
         "source_snapshot_id": report.source_snapshot_id,
         "certified_count": report.certified_count,
         "draft_count": report.draft_count,
+        "demoted_count": report.demoted_count,
         "cannot_answer_count": report.cannot_answer_count,
         "questions": [
             {
@@ -1101,9 +1112,15 @@ def evaluate_readiness(project_id: str) -> dict[str, Any]:
                 "title": q.title,
                 "needed_columns": q.needed_columns,
                 "contracts": [
-                    {"contract_type": c.contract_type, "passed": c.passed, "note": c.note}
+                    {
+                        "contract_type": c.contract_type,
+                        "passed": c.passed,
+                        "status": c.status,
+                        "note": c.note,
+                    }
                     for c in q.contracts
                 ],
+                "trust": trust_envelope(q.decision, report.limits),
             }
             for q in report.questions
         ],
@@ -1147,6 +1164,8 @@ def run_eda(project_id: str) -> dict[str, Any]:
 # ── Answer ────────────────────────────────────────────────────────────────────
 
 def _answers_payload(result: Any) -> dict[str, Any]:
+    from headwater.services.h2_trust import trust_envelope
+
     return {
         "project_id": result.project_id,
         "certified_count": result.certified_count,
@@ -1177,6 +1196,7 @@ def _answers_payload(result: Any) -> dict[str, Any]:
                 "caveats": a.caveats,
                 "execution_error": a.execution_error,
                 "value_labels": a.value_labels,
+                "trust": trust_envelope(a.trust, result.limits),
             }
             for a in result.answers
         ],
@@ -1261,7 +1281,7 @@ def certify_project(project_id: str) -> dict[str, Any]:
 
     store = _get_store()
     try:
-        report = evaluate_and_certify(store, project_id)
+        report = evaluate_and_certify(store, project_id, actor="api")
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     finally:
