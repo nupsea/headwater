@@ -9,7 +9,7 @@ from dataclasses import dataclass
 class TrustPolicy:
     """Thresholds for the contracts. Bump ``version`` when any value or rule changes."""
 
-    version: str = "2026.12.1"
+    version: str = "2026.12.2"
     high_null: float = 0.50  # structural_integrity fails at or above
     elevated_null: float = 0.25  # no_misleading flags at or above (below high_null)
     min_join_ri: float = 0.90  # no_misleading flags a join below this

@@ -31,7 +31,10 @@ A badge that is lost shows as "Re-verify" until the answer certifies again.
 - **One source per project.** Only the first source linked to a project is checked.
 - **SQL that cannot be fully traced stays a draft**, for example `SELECT COUNT(*)` with no
   column, unknown functions, and joins on anything but column equality.
-- **No measured accuracy.** The false-certification rate is unknown until the P2 benchmark.
+- **Accuracy is measured on planted defects only.** The [trust benchmark](headwater/bench/out/report.md)
+  uses synthetic data. The false-certification rate on real data is not known.
+- **New data drops the badge until the judge runs again.** After a re-ingest, even a harmless one,
+  run certification again.
 - **No authentication.** `make app` and `make api` listen on all network interfaces. Use them
   on a trusted network only.
 
@@ -107,7 +110,8 @@ reference is at http://localhost:8000/docs.
 Run from `headwater/`:
 
 ```bash
-make ci          # lint, tests, UI build
+make ci          # lint, tests, benchmark, UI build
+make bench       # trust benchmark only: planted defects must never certify
 make test        # Python tests only
 make typecheck   # pyright on the package
 make help        # all targets

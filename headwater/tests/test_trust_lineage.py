@@ -122,3 +122,31 @@ def test_aggregates_and_join_only_columns():
     assert set(got.aggregates) == {("SUM", "orders.id"), ("COUNT", "orders.customer_id")}
     # customer_id is also counted, so only the other side is purely a key.
     assert got.join_only == {"customers.id"}
+
+
+@pytest.mark.parametrize(
+    ("sql", "direct"),
+    [
+        ("SELECT SUM(o.amount) FROM orders o JOIN customers c ON o.customer_id = c.id", True),
+        (
+            "WITH c AS (SELECT * FROM customers) "
+            "SELECT SUM(o.amount) FROM orders o JOIN c ON o.customer_id = c.id",
+            True,
+        ),
+        # Grouping first is the correct way to avoid counting rows twice.
+        (
+            "WITH t AS (SELECT customer_id, SUM(amount) AS s FROM orders GROUP BY 1) "
+            "SELECT AVG(c.region_id) FROM t JOIN customers c ON t.customer_id = c.id",
+            False,
+        ),
+        (
+            "SELECT SUM(o.amount) FROM orders o "
+            "JOIN (SELECT DISTINCT id FROM customers) c ON o.customer_id = c.id",
+            False,
+        ),
+    ],
+)
+def test_only_joins_of_whole_tables_can_repeat_rows(sql, direct):
+    got = extract_lineage(sql, CATALOG)
+    assert got.complete and got.joins == (O_C,)
+    assert [s.joins for s in got.selects] == ([(O_C,)] if direct else [])

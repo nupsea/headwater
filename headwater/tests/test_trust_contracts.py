@@ -12,7 +12,9 @@ from headwater.trust import (
     EvidenceInputs,
     JoinRef,
     Lineage,
+    SelectRef,
     evaluate_contracts,
+    find_undefined_codes,
     readiness_pct,
 )
 
@@ -134,3 +136,92 @@ def test_readiness_pct_counts_only_passes():
     )
     assert 0 < readiness_pct(contracts) < 20
     assert readiness_pct([]) == 0
+
+
+# ── Rows that repeat across a join ────────────────────────────────────────────
+
+FACT, DIM, OTHER = "fact.dim_id", "dim.id", "other.dim_id"
+
+
+def joined(aggregate, joins, unique=(DIM,)):
+    """Statuses of (no_misleading, join_validated) for one SELECT over these joins."""
+    cols = {c for j in joins for c in (j.left, j.right)} | {aggregate[1]}
+    evidence = replace(
+        GOOD,
+        profile_map={c: {"null_rate": 0.0, "uniqueness_ratio": float(c in unique)} for c in cols},
+        relationships=tuple(
+            {
+                "from_table": j.left.split(".")[0],
+                "from_column": j.left.split(".")[1],
+                "to_table": j.right.split(".")[0],
+                "to_column": j.right.split(".")[1],
+                "confidence": 0.9,
+                "referential_integrity": 1.0,
+            }
+            for j in joins
+        ),
+    )
+    lineage = Lineage(
+        columns=frozenset(cols), joins=joins, selects=(SelectRef(joins, (aggregate,)),)
+    )
+    got = run(evidence, lineage)
+    return got["no_misleading"], got["join_validated"]
+
+
+@pytest.mark.parametrize(
+    ("aggregate", "joins", "expected"),
+    [
+        (("SUM", "fact.amount"), (JoinRef(FACT, DIM),), ("pass", "pass")),
+        (("SUM", "dim.credit"), (JoinRef(FACT, DIM),), ("fail", "pass")),
+        (("AVG", "dim.credit"), (JoinRef(FACT, DIM),), ("fail", "pass")),
+        (("MAX", "dim.credit"), (JoinRef(FACT, DIM),), ("pass", "pass")),
+        # Two detail tables meet in one dimension: each repeats the other's rows.
+        (
+            ("SUM", "fact.amount"),
+            (JoinRef(FACT, DIM), JoinRef(OTHER, DIM)),
+            ("fail", "pass"),
+        ),
+    ],
+)
+def test_values_that_count_more_than_once(aggregate, joins, expected):
+    assert joined(aggregate, joins) == expected
+
+
+def test_a_join_without_a_unique_side_is_a_fan_out():
+    joins = (JoinRef(FACT, DIM),)
+    assert joined(("SUM", "fact.amount"), joins, unique=()) == ("fail", "fail")
+
+
+def test_a_code_outside_the_list_has_no_definition():
+    evidence = replace(GOOD, undefined_codes={A: ["P9"]})
+    assert run(evidence)["definition_consistent"] == "fail"
+
+
+@pytest.mark.parametrize("name", ["customer_id", "id", "postal_code"])
+def test_a_key_by_name_cannot_be_summed(name):
+    col = f"t.{name}"
+    evidence = replace(GOOD, profile_map={col: {}})
+    lineage = Lineage(columns=frozenset({col}), aggregates=(("SUM", col),))
+    assert run(evidence, lineage)["no_misleading"] == "fail"
+
+
+def test_find_undefined_codes():
+    def claim(value):
+        return {
+            "claim_type": "enum_mapping",
+            "table_name": "t",
+            "column_name": "a",
+            "claim": {"value": value},
+        }
+
+    def find(value, seen, distinct=None):
+        profile = {"top_values": [[v, 1] for v in seen], "distinct_count": distinct or len(seen)}
+        return find_undefined_codes([claim(value)], {A: profile})
+
+    codes = {"P1": "Now", "P2": "Later"}
+    assert find(codes, ["P1", "P2"]) == {}
+    assert find(codes, ["P1"]) == {}
+    assert find(codes, ["P1", "P2", "P9"]) == {A: ["P9"]}
+    assert find({"P1": "Now", "P2": ""}, ["P1", "P2"]) == {A: ["P2"]}
+    assert find({"P1": "", "P2": ""}, ["P1", "P2"]) == {}  # unmapped, not undefined
+    assert find(codes, ["P1", "P2"], distinct=30) == {A: ["28 more value(s)"]}

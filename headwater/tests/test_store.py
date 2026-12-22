@@ -234,3 +234,30 @@ def test_verdict_retains_snapshot_id_when_latest_snapshot_moves() -> None:
         assert snapshot is not None and snapshot["id"] == "snap_002"
     finally:
         store.close()
+
+
+def test_a_new_snapshot_replaces_what_the_old_one_said(tmp_path):
+    """The ids are chosen so that sorting by id would return the old profile."""
+    store = HeadwaterStore(tmp_path / "h2.db")
+    store.init()
+    try:
+        store.upsert_source("s", "csv", "/x", None)
+        store.upsert_table("s", "t", schema_name=None, row_count=1)
+        store.upsert_column("s", "t", "a", "int")
+        store.insert_relationship("s", "t", "a", "u", "a", "foreign_key", 1.0, 1.0)
+        for snapshot, rate in (("s:9", 0.0), ("s:1", 0.7)):
+            store.record_source_snapshot("s", snapshot)
+            store.upsert_profile("s", "t", "a", "int", {"null_rate": rate}, snapshot_id=snapshot)
+        store.insert_relationship(
+            "s", "t", "b", "u", "b", "many_to_one", 0.9, 1.0, snapshot_id="s:9"
+        )
+
+        assert [p["profile"]["null_rate"] for p in store.get_profiles("s")] == [0.7]
+        snapshot = store.get_latest_source_snapshot("s")
+        assert snapshot and snapshot["id"] == "s:1"
+
+        store.drop_stale_relationships("s", "s:1")
+        # Only the one a user confirmed is left.
+        assert [r["from_column"] for r in store.get_relationships("s")] == ["a"]
+    finally:
+        store.close()

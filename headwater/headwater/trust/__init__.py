@@ -16,10 +16,11 @@ from headwater.trust.evidence import (
     EvidenceInputs,
     columns_with_satisfying_claim,
     find_conflicting_claims,
+    find_undefined_codes,
     gather_evidence,
 )
 from headwater.trust.ledger import history, latest_decision, record_decision, summarize
-from headwater.trust.lineage import JoinRef, Lineage, extract_lineage
+from headwater.trust.lineage import JoinRef, Lineage, SelectRef, extract_lineage
 from headwater.trust.policy import BADGE_DEFINITION, DEFAULT_POLICY, TrustPolicy
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     "EvidenceInputs",
     "ExecutionEvidence",
     "JoinRef",
+    "SelectRef",
     "JudgeEvidence",
     "Lineage",
     "TrustDecision",
@@ -39,6 +41,7 @@ __all__ = [
     "evaluate_contracts",
     "extract_lineage",
     "find_conflicting_claims",
+    "find_undefined_codes",
     "gather_evidence",
     "history",
     "latest_decision",

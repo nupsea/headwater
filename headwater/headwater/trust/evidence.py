@@ -28,11 +28,13 @@ class EvidenceInputs:
     high_priority_open: frozenset[str] = frozenset()
     conflicting_cols: frozenset[str] = frozenset()
     unmapped_code_cols: frozenset[str] = frozenset()
+    # "table.column" -> values in the data that its code list does not define
+    undefined_codes: Mapping[str, Sequence[str]] = field(default_factory=dict)
     empty_tables: frozenset[str] = frozenset()
     eda_contracts: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     # table -> column names, for resolving SQL
     catalog: Mapping[str, Sequence[str]] = field(default_factory=dict)
-    # "table.column" -> semantic type; a primary key always reads "primary_key"
+    # "table.column" -> semantic type; a key always reads "primary_key" or "foreign_key"
     semantic_types: Mapping[str, str] = field(default_factory=dict)
     # Sources linked to the project that no check looks at (known limit D7)
     extra_sources_ignored: tuple[str, ...] = ()
@@ -71,6 +73,10 @@ def gather_evidence(store: HeadwaterStore, project_id: str) -> EvidenceInputs:
             kind = "primary_key" if c.get("is_primary_key") else c.get("semantic_type")
             if kind:
                 semantic_types[f"{table['name']}.{c['name']}"] = str(kind)
+    relationships = tuple(store.get_relationships(source_name))
+    for r in relationships:
+        semantic_types.setdefault(f"{r['from_table']}.{r['from_column']}", "foreign_key")
+    profile_map = {f"{p['table_name']}.{p['column_name']}": p["profile"] for p in profiles}
 
     # A table is VERIFIED empty only when it was profiled. An unprofiled
     # row_count of 0 means "unknown" and is not flagged.
@@ -106,8 +112,8 @@ def gather_evidence(store: HeadwaterStore, project_id: str) -> EvidenceInputs:
         source_name=source_name,
         snapshot_id=snapshot.get("id"),
         snapshot_captured_at=snapshot.get("captured_at"),
-        profile_map={f"{p['table_name']}.{p['column_name']}": p["profile"] for p in profiles},
-        relationships=tuple(store.get_relationships(source_name)),
+        profile_map=profile_map,
+        relationships=relationships,
         high_priority_open=frozenset(
             _card_column(r) for r in open_cards if r.get("priority") == "high"
         )
@@ -119,6 +125,7 @@ def gather_evidence(store: HeadwaterStore, project_id: str) -> EvidenceInputs:
             _card_column(r) for r in open_cards if r.get("issue_kind") == "enum_mapping_needed"
         )
         - satisfied,
+        undefined_codes=find_undefined_codes(claims, profile_map),
         empty_tables=empty_tables,
         eda_contracts=eda_contracts,
         catalog=catalog,
@@ -177,6 +184,35 @@ def find_conflicting_claims(claims: Sequence[Mapping[str, Any]]) -> set[str]:
         if len(active_values) > 1 or any(c.get("status") == "needs_review" for c in col_claims):
             conflicting.add(key)
     return conflicting
+
+
+def find_undefined_codes(
+    claims: Sequence[Mapping[str, Any]], profile_map: Mapping[str, Mapping[str, Any]]
+) -> dict[str, list[str]]:
+    """Columns that have a code list, but whose data holds codes the list does not define.
+
+    A column with no meanings at all is a different problem (``unmapped_code_cols``).
+    """
+    defined: dict[str, set[str]] = defaultdict(set)
+    for c in claims:
+        value = (c.get("claim") or {}).get("value")
+        if c.get("claim_type") != "enum_mapping" or not isinstance(value, dict):
+            continue
+        key = f"{c.get('table_name')}.{c.get('column_name')}"
+        defined[key] |= {str(k).strip() for k, v in value.items() if str(v).strip()}
+
+    out: dict[str, list[str]] = {}
+    for key, codes in defined.items():
+        profile = profile_map.get(key, {})
+        seen = [str(v[0]).strip() for v in profile.get("top_values") or [] if v]
+        missing = sorted({v for v in seen if v not in codes})
+        # The profile lists only the most common values. Count the rest.
+        hidden = int(profile.get("distinct_count") or 0) - max(len(codes), len(set(seen)))
+        if codes and not missing and hidden > 0:
+            missing = [f"{hidden} more value(s)"]
+        if codes and missing:
+            out[key] = missing
+    return out
 
 
 def _claim_value_signature(claim: Mapping[str, Any]) -> str:

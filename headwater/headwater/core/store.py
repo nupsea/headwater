@@ -461,7 +461,7 @@ class HeadwaterStore:
             SELECT *
               FROM source_snapshots
              WHERE source_name = ?
-             ORDER BY captured_at DESC, id DESC
+             ORDER BY captured_at DESC, rowid DESC
              LIMIT 1
             """,
             (source_name,),
@@ -640,8 +640,16 @@ class HeadwaterStore:
         self.con.commit()
 
     def get_profiles(self, source_name: str) -> list[dict[str, Any]]:
+        """The newest profile of each column. Older snapshots stay stored for the diff."""
         rows = self.con.execute(
-            "SELECT * FROM profiles WHERE source_name = ? ORDER BY table_name, column_name",
+            """
+            SELECT * FROM profiles
+             WHERE rowid IN (
+                   SELECT MAX(rowid) FROM profiles
+                    WHERE source_name = ?
+                    GROUP BY table_name, column_name)
+             ORDER BY table_name, column_name
+            """,
             (source_name,),
         ).fetchall()
         items = [dict(row) for row in rows]
@@ -696,6 +704,17 @@ class HeadwaterStore:
         self.con.commit()
         assert cur.lastrowid is not None
         return int(cur.lastrowid)
+
+    def drop_stale_relationships(self, source_name: str, snapshot_id: str) -> None:
+        """Forget relationships that an earlier discovery found and this one did not.
+
+        Rows without a snapshot were confirmed by a user, and stay.
+        """
+        self.con.execute(
+            "DELETE FROM relationships WHERE source_name = ? AND snapshot_id != ?",
+            (source_name, snapshot_id),
+        )
+        self.con.commit()
 
     def get_relationships(self, source_name: str) -> list[dict[str, Any]]:
         # Defensive dedupe for rows written before insert_relationship gained

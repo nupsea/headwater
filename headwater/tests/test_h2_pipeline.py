@@ -30,15 +30,14 @@ class _RejectingProvider:
 
 
 class _FlakyProvider:
-    """Certifies on the first call, then flips to reject — models the
+    """Certifies until ``flipped``, then rejects — models the
     non-determinism that was demoting already-certified answers on recertify."""
 
     def __init__(self) -> None:
-        self.calls = 0
+        self.flipped = False
 
     async def analyze(self, prompt: str, system: str = "") -> dict[str, Any]:
-        self.calls += 1
-        if self.calls == 1:
+        if not self.flipped:
             return {"verdict": "certified", "confidence": 0.9, "reasons": ["ok"]}
         return {"verdict": "reject", "confidence": 0.1, "reasons": ["changed my mind"]}
 
@@ -408,6 +407,7 @@ def test_recertify_is_idempotent_and_never_demotes(monkeypatch, tmp_path):
             certified_ids = {a.question_id for a in first.answers if a.state == "certified"}
             assert certified_ids, "expected at least one certified answer"
 
+            flaky.flipped = True
             # Recertify with the same (now-rejecting) provider: certified answers
             # are honored from the store and NOT demoted.
             second = finalize_project_answers(store, "idem_proj", provider=flaky)

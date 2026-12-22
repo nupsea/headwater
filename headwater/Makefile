@@ -1,4 +1,4 @@
-.PHONY: app api ui stop clean test lint fmt typecheck ui-build ci help
+.PHONY: app api ui stop clean test bench lint fmt typecheck ui-build ci help
 
 # --- Run everything ---
 
@@ -26,14 +26,17 @@ ui: ui/node_modules ## Start frontend only (port 3000)
 test: ## Run all Python tests
 	uv run pytest -v
 
+bench: ## Run the trust benchmark; fails if a target is missed
+	uv run python -m bench.run
+
 lint: ## Run ruff lint check
 	uv run ruff check .
 
 fmt: ## Auto-format with ruff
 	uv run ruff format .
 
-typecheck: ## Run pyright on the headwater package
-	uv run pyright headwater
+typecheck: ## Run pyright on the headwater package and the benchmark
+	uv run pyright headwater bench
 
 # Reinstall UI packages only when the lock file changes.
 ui/node_modules: ui/package-lock.json
@@ -43,7 +46,7 @@ ui/node_modules: ui/package-lock.json
 ui-build: ui/node_modules ## Build the frontend
 	cd ui && npm run build
 
-ci: lint test ui-build ## Run backend and frontend checks
+ci: lint test bench ui-build ## Run backend and frontend checks
 
 # --- Cleanup ---
 

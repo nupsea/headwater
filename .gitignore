@@ -34,3 +34,6 @@ data/media/
 # Ruff / pytest cache
 .ruff_cache/
 .pytest_cache/
+
+# Benchmark: report.md is the committed record
+headwater/bench/out/report.json

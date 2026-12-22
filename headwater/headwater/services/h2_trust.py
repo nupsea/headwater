@@ -83,6 +83,7 @@ def question_lineage(
         columns=found.columns | needed,
         joins=found.joins,
         aggregates=found.aggregates,
+        selects=found.selects,
         unresolved=found.unresolved,
         parse_error=found.parse_error,
         join_only=found.join_only - needed,

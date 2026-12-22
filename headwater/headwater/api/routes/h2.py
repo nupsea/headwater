@@ -1012,10 +1012,8 @@ def promote_query(project_id: str, req: PromoteQueryRequest) -> dict[str, Any]:
     normal draft → execute → finding → two-factor certify pipeline like any
     proposed question. (Full NL-to-SQL authoring is deferred to v3.)
     """
-    import hashlib
-
-    from headwater.services.h2_execute import execute_one, materialize_source
-    from headwater.trust import extract_lineage
+    from headwater.services.h2_project import QueryFailedError
+    from headwater.services.h2_project import promote_query as promote
 
     title = req.title.strip()
     sql = req.sql.strip()
@@ -1025,56 +1023,17 @@ def promote_query(project_id: str, req: PromoteQueryRequest) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail="SQL is required.")
 
     store = _get_store()
-    con = None
     try:
-        project = store.get_project(project_id)
-        if project is None:
+        if store.get_project(project_id) is None:
             raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
-        srcs = store.get_project_sources(project_id)
-        if not srcs:
+        if not store.get_project_sources(project_id):
             raise HTTPException(status_code=422, detail="Project has no source to query.")
-        source_name = srcs[0]["source_name"]
-
-        # Validate the SQL actually runs before tracking it — never persist a
-        # broken query as an answer.
-        con, _ = materialize_source(store, source_name)
-        result = execute_one(con, "adhoc", sql)
-        if result.error:
-            raise HTTPException(status_code=422, detail=f"Query failed: {result.error}")
-
-        # What the SQL reads, for display and gap detection. The checks do not rely
-        # on this list: they read the SQL again each time.
-        catalog = {
-            t["name"]: [c["name"] for c in store.get_columns(source_name, t["name"])]
-            for t in store.get_tables(source_name)
-        }
-        needed_columns = sorted(extract_lineage(sql, catalog).columns)
-
-        digest = hashlib.sha1(sql.encode("utf-8")).hexdigest()[:8]
-        question_id = f"{project_id}:user:{digest}"
-        store.upsert_question(
-            question_id,
-            project_id=project_id,
-            title=title,
-            question={
-                "title": title,
-                "reason": "Promoted from the SQL console by an analyst.",
-                "needed_columns": needed_columns,
-                "col_roles": {},
-                "answerability": "answerable",
-                "user_sql": sql,
-                "source": "user",
-            },
-            source_name=source_name,
-            status="draft",
-            answerability="answerable",
-            confidence=0.5,
-        )
+        question_id = promote(store, project_id, title, sql)
+    except QueryFailedError as exc:
+        raise HTTPException(status_code=422, detail=f"Query failed: {exc}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     finally:
-        if con is not None:
-            con.close()
         store.close()
 
     return {"question_id": question_id, "title": title, "project_id": project_id}

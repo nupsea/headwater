@@ -7,8 +7,8 @@
     ],
     "readiness": "draft",
     "not_passed": [],
-    "answer_fast": "pending",
-    "answer_judged": "certified"
+    "answer_fast": "doubtful",
+    "answer_judged": "doubtful"
   },
   "sample:entity-ranking": {
     "title": "Which site has the lowest score?",

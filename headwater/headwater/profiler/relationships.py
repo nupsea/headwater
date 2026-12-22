@@ -46,7 +46,7 @@ def detect_relationships(
         if integrity < 0.5:
             continue  # Too low -- probably not a real FK
 
-        rel_type = _infer_cardinality(con, schema, fk_table, fk_col)
+        rel_type = _infer_cardinality(con, schema, fk_table, fk_col, pk_table, pk_col)
         confidence = 0.9 if integrity > 0.9 else 0.7
 
         relationships.append(
@@ -137,21 +137,20 @@ def _infer_cardinality(
     schema: str,
     fk_table: str,
     fk_col: str,
+    pk_table: str,
+    pk_col: str,
 ) -> str:
-    """Infer whether the FK side is one-to-many or many-to-many."""
-    try:
-        result = con.execute(
-            f"""
-            SELECT COUNT(*) as total, COUNT(DISTINCT "{fk_col}") as distinct_vals
-            FROM "{schema}"."{fk_table}"
-            WHERE "{fk_col}" IS NOT NULL
-            """
+    """Compare both key columns in full. A repeated "primary" key makes it many-to-many."""
+
+    def is_unique(table: str, col: str) -> bool:
+        row = con.execute(
+            f'SELECT COUNT("{col}") = COUNT(DISTINCT "{col}") FROM "{schema}"."{table}"'
         ).fetchone()
-        if result is None:
-            return "many_to_one"
-        total, distinct = result
-        if total == distinct:
-            return "one_to_one"
-        return "many_to_one"
+        return bool(row and row[0])
+
+    try:
+        if not is_unique(pk_table, pk_col):
+            return "many_to_many"
+        return "one_to_one" if is_unique(fk_table, fk_col) else "many_to_one"
     except Exception:
         return "many_to_one"

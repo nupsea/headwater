@@ -26,10 +26,23 @@ class JoinRef:
 
 
 @dataclass(frozen=True, slots=True)
+class SelectRef:
+    """One SELECT that joins stored tables directly, and what it aggregates.
+
+    A subquery that groups or deduplicates its rows is not a stored table: its keys
+    may be unique although the table's are not. Joins to it are left out here.
+    """
+
+    joins: tuple[JoinRef, ...]
+    aggregates: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Lineage:
     columns: frozenset[str] = frozenset()  # "table.column", fully resolved
     joins: tuple[JoinRef, ...] = ()
     aggregates: tuple[tuple[str, str], ...] = ()  # (function, "table.column")
+    selects: tuple[SelectRef, ...] = ()
     unresolved: tuple[str, ...] = ()  # what the parser could not resolve
     # Columns that only match rows between tables. A reader never sees their values.
     join_only: frozenset[str] = frozenset()
@@ -98,13 +111,17 @@ def extract_lineage(sql: str, catalog: Mapping[str, Sequence[str]]) -> Lineage:
     shown: set[str] = set()
     joins: dict[JoinRef, None] = {}
     aggregates: dict[tuple[str, str], None] = {}
+    selects: list[SelectRef] = []
     for scope in scopes:
         key_nodes: set[int] = set()
         if isinstance(scope.expression, exp.Select):
-            found, problems, key_nodes = _joins(scope, known)
+            found, direct, problems, key_nodes = _joins(scope, known)
             joins.update(dict.fromkeys(found))
             unresolved |= problems
-            aggregates.update(dict.fromkeys(_aggregates(scope, known)))
+            aggregated = _aggregates(scope, known)
+            aggregates.update(dict.fromkeys(aggregated))
+            if direct:
+                selects.append(SelectRef(tuple(direct), tuple(dict.fromkeys(aggregated))))
         for col in scope.columns:
             refs = _base_columns(col, scope, known)
             if refs is None:
@@ -117,6 +134,7 @@ def extract_lineage(sql: str, catalog: Mapping[str, Sequence[str]]) -> Lineage:
         columns=frozenset(columns),
         joins=tuple(joins),
         aggregates=tuple(aggregates),
+        selects=tuple(selects),
         unresolved=tuple(sorted(unresolved)),
         join_only=frozenset(columns - shown),
     )
@@ -234,12 +252,15 @@ def _plain_column(
     return next(iter(refs)) if refs else None
 
 
-def _joins(scope: Scope, known: _Catalog) -> tuple[list[JoinRef], set[str], set[int]]:
-    """Equality joins of one SELECT, joins with no usable key, and the key nodes (by id)."""
+def _joins(
+    scope: Scope, known: _Catalog
+) -> tuple[list[JoinRef], list[JoinRef], set[str], set[int]]:
+    """Equality joins of one SELECT, those between stored tables, joins with no usable
+    key, and the key nodes (by id)."""
     select = scope.expression
     names = [n for n, _ in scope.selected_sources.items()]
     if len(names) < 2:
-        return [], set(), set()
+        return [], [], set(), set()
 
     conditions: list[exp.Expr] = []
     for join in select.args.get("joins") or []:
@@ -250,6 +271,7 @@ def _joins(scope: Scope, known: _Catalog) -> tuple[list[JoinRef], set[str], set[
         conditions.extend(_conjuncts(where.this))
 
     found: list[JoinRef] = []
+    direct: list[JoinRef] = []
     connected = {n: {n} for n in names}
     problems: set[str] = set()
     key_nodes: set[int] = set()
@@ -266,6 +288,8 @@ def _joins(scope: Scope, known: _Catalog) -> tuple[list[JoinRef], set[str], set[
             problems.add(f"join key {cond.sql(dialect=_DIALECT)}")
         else:
             found.append(JoinRef(left, right))
+            if all(_keeps_rows(scope.sources.get(t)) for t in tables):
+                direct.append(found[-1])
             key_nodes |= {id(c) for c in cond.find_all(exp.Column)}
         group = set().union(*(connected[t] for t in tables))
         for t in group:
@@ -273,7 +297,21 @@ def _joins(scope: Scope, known: _Catalog) -> tuple[list[JoinRef], set[str], set[
     if len(connected[names[0]]) < len(names):
         loose = sorted(set(names) - connected[names[0]])
         problems.add(f"join without a key: {', '.join(loose)}")
-    return found, problems, key_nodes
+    return found, direct, problems, key_nodes
+
+
+def _keeps_rows(source: Any) -> bool:
+    """True for a stored table, or a plain SELECT from one."""
+    if isinstance(source, exp.Table):
+        return True
+    if not isinstance(source, Scope) or not isinstance(source.expression, exp.Select):
+        return False
+    select = source.expression
+    if any(select.args.get(k) for k in ("group", "distinct", "qualify", "limit")):
+        return False
+    if any(e.find(exp.AggFunc) for e in _selects(source)):
+        return False
+    return all(_keeps_rows(s) for _, s in source.selected_sources.values())
 
 
 def _conjuncts(node: exp.Expr) -> list[exp.Expr]:

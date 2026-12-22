@@ -161,7 +161,7 @@ def compute_snapshot_diff(
         """
         SELECT id FROM source_snapshots
          WHERE source_name = ?
-         ORDER BY captured_at DESC, id DESC
+         ORDER BY captured_at DESC, rowid DESC
          LIMIT 2
         """,
         (source_name,),
@@ -273,7 +273,7 @@ def _load_prior_profiles(
         """
         SELECT id FROM source_snapshots
          WHERE source_name = ? AND id != ?
-         ORDER BY captured_at DESC, id DESC
+         ORDER BY captured_at DESC, rowid DESC
          LIMIT 1
         """,
         (source_name, current_snapshot_id or ""),

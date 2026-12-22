@@ -148,7 +148,9 @@ def discover_and_persist(
         connector.load_to_duckdb(con, schema_name)
 
     discovery = discover(con, schema_name, config, sample_size=sample_size)
-    snapshot_id = f"{config.name}:{discovery.discovered_at.strftime('%Y%m%dT%H%M%S')}"
+    # UTC, like ``ingest_tables``: ids from the two must sort in time order.
+    captured = discovery.discovered_at.astimezone(UTC)
+    snapshot_id = f"{config.name}:{captured.strftime('%Y%m%dT%H%M%S%f')}"
 
     store.upsert_source(config.name, config.type, config.path, config.uri)
     store.record_source_snapshot(
@@ -208,6 +210,7 @@ def discover_and_persist(
             relationship.referential_integrity,
             snapshot_id=snapshot_id,
         )
+    store.drop_stale_relationships(config.name, snapshot_id)
 
     return H2DiscoveryOutcome(discovery=discovery, snapshot_id=snapshot_id)
 
@@ -298,7 +301,7 @@ def ingest_tables(
     connector = get_connector(config.type)
     connector.connect(config)
     schema_name = config.name.replace("-", "_").replace(".", "_")
-    snapshot_id = f"{config.name}:{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}"
+    snapshot_id = f"{config.name}:{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}"
     profiled = config.type in _MATERIALIZABLE
     done: list[str] = []
     failed: list[dict[str, str]] = []
