@@ -1,6 +1,8 @@
 # Headwater — Reasoning Engine: Implementation Spec
 
-Status: BUILD SPEC. Implements `HEADWATER_REASONING_ENGINE_PLAN.md`. P1 is specced to the
+Status: PAUSED 2026-12-21, superseded as the current direction by `HEADWATER_IMPLEMENTATION_PLAN.md`.
+Kept as the reference for the engine code that exists (`reasoning/`, `knowledge/`).
+Original status: BUILD SPEC. Implements `HEADWATER_REASONING_ENGINE_PLAN.md`. P1 is specced to the
 file/function level (buildable as-is); P2–P4 land behind interfaces this spec fixes.
 Date: 2026-06-05.
 

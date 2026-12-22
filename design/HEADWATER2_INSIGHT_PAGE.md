@@ -1,6 +1,7 @@
 # Headwater 2 — Insight Page Proposal
 
-**Status:** proposal for review. No code written. Follows the design-first rule.
+**Status:** FROZEN until the decision gate (`HEADWATER_IMPLEMENTATION_PLAN.md` §0.3: no new UI features).
+Original status: proposal for review. No code written. Follows the design-first rule.
 **Date:** 2026-06-01
 **Author:** working session on `feat/cdx_revision_hw`
 **Related:** `HEADWATER2_VISION.md`, `HEADWATER2_REMEDIATION_PLAN.md`, memory

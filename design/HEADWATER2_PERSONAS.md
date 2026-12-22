@@ -1,6 +1,8 @@
 # Headwater 2 — Persona Problems mapped to Lifecycle & Modules
 
-Status: Draft. Companion to `HEADWATER2_VISION.md`. Externally validated 2026-05-27.
+Status: Draft, not validated with users. The 2026-05-27 validation used web survey
+statistics only (`HEADWATER_CTO_REVIEW.md` §2). `HEADWATER_IMPLEMENTATION_PLAN.md` P4 tests it with five
+user sessions. Companion to `HEADWATER2_VISION.md`.
 
 ## The personas, in one frame
 

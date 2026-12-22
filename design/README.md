@@ -32,7 +32,7 @@ fail-closed certification; safe-aggregate learning parked).
 
 | Doc | Role |
 |---|---|
-| [HEADWATER_REASONING_ENGINE_PLAN.md](HEADWATER_REASONING_ENGINE_PLAN.md) | **Architecture & roadmap.** The two graphs, KnowledgeProjection abstraction, ontology, fail-closed cert, PII trust boundary, P1–P4 phases with acceptance proofs. Start here. |
+| [HEADWATER_REASONING_ENGINE_PLAN.md](HEADWATER_REASONING_ENGINE_PLAN.md) | **Architecture & roadmap (paused).** The two graphs, KnowledgeProjection abstraction, ontology, fail-closed cert, PII trust boundary, P1–P4 phases with acceptance proofs. |
 | [HEADWATER_REASONING_ENGINE_SPEC.md](HEADWATER_REASONING_ENGINE_SPEC.md) | **Implementation spec.** P1 to the file/function level — package layout, node/runner/ledger, SQLite schema, the goal-aware-question vertical, the readiness fail-closed edits, the 5-PR sequence, the test suite. |
 
 Engine vocabulary never leaks to the UI: users see "what I think this column means / why
@@ -69,7 +69,7 @@ reference the SPEC cites.
 
 ## Status
 
-Implementation on `feat/cdx_revision_hw`. The five-stage workflow, two-factor certification,
-and the linear recompute spine exist; the reasoning-engine arc (PLAN/SPEC) replaces the
-linear recompute with the surgical node graph and fixes the fail-open certification.
+The five-stage workflow, two-factor certification, and the reasoning engine (behind a setting,
+off by default) are on `master`. Work now follows
+[HEADWATER_IMPLEMENTATION_PLAN.md](HEADWATER_IMPLEMENTATION_PLAN.md), starting with P0.
 Superseded design generations live in `../archives/`.

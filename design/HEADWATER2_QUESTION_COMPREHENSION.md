@@ -1,6 +1,8 @@
 # Goal-Aware Question Generation — Design (for review)
 
-Status: PROPOSED — not yet built. Awaiting sign-off.
+Status: SUPERSEDED by `HEADWATER_REASONING_ENGINE_PLAN.md` §3.4, which was built. Further
+comprehension work is frozen (`HEADWATER_IMPLEMENTATION_PLAN.md` §0.3). The schema brief in §4 is still the
+reference for what a model may see.
 
 ## 1. The defect this fixes
 

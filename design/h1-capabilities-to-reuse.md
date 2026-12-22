@@ -1,5 +1,8 @@
 # H1 Capabilities to Reuse in H2
 
+Status: Reference. New UI features are frozen until the decision gate
+(`HEADWATER_IMPLEMENTATION_PLAN.md` §0.3).
+
 H1's workflow and UI are being replaced, but several inspection capabilities are
 genuinely useful. Kept as on-demand power tools at the SOURCE level (catalog), not in
 the guided project flow — so they help without re-creating H1's overload.
