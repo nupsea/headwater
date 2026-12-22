@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import re
+from typing import Any, overload
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 _SENSITIVE_QUERY_KEYS = ("password", "passwd", "pwd", "token", "secret", "key")
 _URI_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"<>]+")
 
 
-def redact_secrets(value):
+@overload
+def redact_secrets(value: str) -> str: ...
+@overload
+def redact_secrets(value: dict[Any, Any]) -> dict[Any, Any]: ...
+@overload
+def redact_secrets(value: Any) -> Any: ...
+def redact_secrets(value: Any) -> Any:
     """Recursively redact credentials from strings, dicts, lists, and tuples."""
     if isinstance(value, str):
         return _redact_string(value)

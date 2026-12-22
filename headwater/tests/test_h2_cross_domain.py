@@ -285,7 +285,7 @@ class TestMediaDomain:
                 questions = store.list_questions("media_q")
                 assert questions, "Expected at least one question for media domain"
                 answerabilities = {q["answerability"] for q in questions}
-                assert "answerable" in answerabilities or "answerable_with_caveat" in answerabilities
+                assert answerabilities & {"answerable", "answerable_with_caveat"}
             finally:
                 store.close()
         finally:
@@ -350,7 +350,6 @@ class TestAddingNewFixtureDoesNotRequireCodeChanges:
 
     def test_boundary_scanner_finds_no_domain_tokens_in_h2_services(self):
         """Architecture boundary test: no domain tokens in any h2_* service."""
-        from headwater.core.config import get_settings as _gs
 
         settings_path = Path(__file__).resolve().parents[1] / "headwater" / "services"
         forbidden = [

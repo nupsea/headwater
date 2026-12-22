@@ -188,7 +188,6 @@ class TestClaimFusion:
                 # Manually lock a claim before ingestion
                 tables = store.get_tables("sample")
                 table_name = tables[0]["name"] if tables else "inspections"
-                cols = store.get_columns("sample", table_name)
                 # Pick the first column that has a match in the fixture
                 col_name = "inspection_score"
                 claim_id = f"resource_lock:resource:{table_name}.{col_name}:definition"
@@ -207,7 +206,7 @@ class TestClaimFusion:
                     locked=True,
                 )
                 # Now ingest resource - the locked claim must survive
-                result = ingest_resource(
+                ingest_resource(
                     store, "resource_lock", FIXTURES / "resource_dict.md"
                 )
                 existing = store.get_semantic_claim(claim_id)
@@ -233,7 +232,7 @@ class TestClaimFusion:
             store.init()
             try:
                 # Ingest first resource
-                r1 = ingest_resource(
+                ingest_resource(
                     store, "resource_conflict_test", FIXTURES / "resource_dict.md"
                 )
                 # Ingest conflicting resource
@@ -271,13 +270,13 @@ class TestClaimFusion:
             store = HeadwaterStore(tmp_path / "h2_metadata.db")
             store.init()
             try:
-                r1 = ingest_resource(store, "resource_bump", FIXTURES / "resource_dict.md")
+                ingest_resource(store, "resource_bump", FIXTURES / "resource_dict.md")
                 claims_after_first = {
                     c["id"]: float(c["confidence"])
                     for c in store.list_semantic_claims("resource_bump")
                     if "resource:" in c.get("source", "")
                 }
-                r2 = ingest_resource(store, "resource_bump", FIXTURES / "resource_dict.md")
+                ingest_resource(store, "resource_bump", FIXTURES / "resource_dict.md")
                 for claim_id, first_conf in claims_after_first.items():
                     updated = store.get_semantic_claim(claim_id)
                     if updated and updated.get("status") == "proposed":

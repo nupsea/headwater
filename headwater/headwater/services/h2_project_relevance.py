@@ -789,7 +789,9 @@ def add_custom_question(
     if store.get_project(project_id) is None:
         raise ValueError(f"Project '{project_id}' is not registered.")
     sources = store.get_project_sources(project_id)
-    source_name = sources[0]["source_name"] if sources else None
+    if not sources:
+        return {"added": False, "note": "This project has no data source linked yet."}
+    source_name = sources[0]["source_name"]
 
     settings = get_settings()
     model = getattr(settings, "reasoning_model", "") or settings.llm_model
@@ -825,11 +827,7 @@ def add_custom_question(
         for q in store.list_questions(project_id)
         if str(q["id"]).startswith(f"{project_id}:uq")
     )
-    snapshot_id = (
-        (store.get_latest_source_snapshot(source_name) or {}).get("id")
-        if source_name
-        else None
-    )
+    snapshot_id = (store.get_latest_source_snapshot(source_name) or {}).get("id")
     prop = _persist_question(
         store,
         project_id,

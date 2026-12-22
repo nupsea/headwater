@@ -59,7 +59,8 @@ def _inject_null_drift(store: HeadwaterStore, source_name: str,
         profile["null_rate"] = 0.75  # beyond the 0.50 threshold
         profile["null_count"] = int((profile.get("row_count") or 1000) * 0.75)
         store.con.execute(
-            "UPDATE profiles SET profile_json=? WHERE table_name=? AND source_name=? AND column_name=?",
+            "UPDATE profiles SET profile_json=? "
+            "WHERE table_name=? AND source_name=? AND column_name=?",
             (json.dumps(profile), table_name, source_name, column_name),
         )
     store.con.commit()
@@ -80,7 +81,8 @@ def _inject_vocab_drift(store: HeadwaterStore, source_name: str,
         profile["top_values"] = top
         profile["distinct_count"] = (profile.get("distinct_count") or 0) + 1
         store.con.execute(
-            "UPDATE profiles SET profile_json=? WHERE table_name=? AND source_name=? AND column_name=?",
+            "UPDATE profiles SET profile_json=? "
+            "WHERE table_name=? AND source_name=? AND column_name=?",
             (json.dumps(profile), table_name, source_name, column_name),
         )
     store.con.commit()
@@ -91,7 +93,7 @@ class TestCertificationBaseline:
         monkeypatch.setenv("HEADWATER_DATA_DIR", str(tmp_path))
         get_settings.cache_clear()
         try:
-            certified_qid = _setup_certified_question(
+            _setup_certified_question(
                 tmp_path, SAMPLE_DATA, "sample", "cert_stable",
                 "Analyse inspection scores over time",
             )
@@ -346,8 +348,7 @@ class TestVocabularyDriftDetection:
             try:
                 from headwater.services.h2_certify import evaluate_and_certify
                 # Run without any drift
-                report_before = evaluate_and_certify(store, "cert_vocab2")
-                certifies_before = len([q for q in report_before.unchanged + report_before.newly_certified])
+                evaluate_and_certify(store, "cert_vocab2")
 
                 # Inject vocab drift on a column NOT needed by the certified question
                 q = store.get_question(certified_qid)
@@ -369,7 +370,7 @@ class TestVocabularyDriftDetection:
                     pytest.skip("Could not find an unrelated column to inject drift")
 
                 report_after = evaluate_and_certify(store, "cert_vocab2")
-                # The certified question should NOT be demoted since the drift is on an unrelated column
+                # Must NOT be demoted: the drift is on an unrelated column
                 demoted_ids = {d.question_id for d in report_after.demotions}
                 assert certified_qid not in demoted_ids, (
                     "Vocab drift on unrelated column must not demote the certified question"

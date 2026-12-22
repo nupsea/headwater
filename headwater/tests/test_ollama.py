@@ -8,9 +8,7 @@ import httpx
 import pytest
 
 from headwater.analyzer.llm import (
-    LLM_REQUEST_TEMPLATE_VERSION,
     get_provider,
-    make_llm_request_hash,
 )
 from headwater.analyzer.ollama import OllamaProvider
 from headwater.core.config import HeadwaterSettings
