@@ -1,0 +1,61 @@
+{
+  "radiology:cross-segment": {
+    "title": "How does scan time duration vary by patient type?",
+    "needed_columns": [
+      "cases.patient_type",
+      "exams.scan_time_duration"
+    ],
+    "readiness": "draft",
+    "not_passed": [
+      "no_blocking_gaps",
+      "no_misleading"
+    ],
+    "answer_fast": "doubtful",
+    "answer_judged": "doubtful"
+  },
+  "radiology:user:65b8855e": {
+    "title": "User SQL: count per group",
+    "needed_columns": [],
+    "readiness": "certified",
+    "not_passed": [],
+    "answer_fast": "pending",
+    "answer_judged": "certified"
+  },
+  "radiology:week-over-week": {
+    "title": "Has total exam duration changed week-over-week?",
+    "needed_columns": [
+      "exams.scan_time_duration"
+    ],
+    "readiness": "cannot_answer",
+    "not_passed": [],
+    "answer_fast": "cannot_answer",
+    "answer_judged": "cannot_answer"
+  },
+  "radiology:when-worst": {
+    "title": "How does total exam duration change over time?",
+    "needed_columns": [
+      "exams.scan_time_duration",
+      "exams.total_exam_duration"
+    ],
+    "readiness": "draft",
+    "not_passed": [
+      "no_blocking_gaps"
+    ],
+    "answer_fast": "doubtful",
+    "answer_judged": "doubtful"
+  },
+  "radiology:which-segment": {
+    "title": "Which patient type has the highest total exam duration?",
+    "needed_columns": [
+      "cases.patient_type",
+      "exams.total_exam_duration"
+    ],
+    "readiness": "draft",
+    "not_passed": [
+      "no_blocking_gaps",
+      "no_misleading"
+    ],
+    "answer_fast": "doubtful",
+    "answer_judged": "doubtful"
+  }
+}
