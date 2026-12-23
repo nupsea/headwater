@@ -95,6 +95,44 @@ def _inject_vocab_drift(store: HeadwaterStore, source_name: str,
 
 
 class TestCertificationBaseline:
+    def test_certify_does_not_claim_valid_badges_when_there_are_none(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HEADWATER_DATA_DIR", str(tmp_path))
+        get_settings.cache_clear()
+        try:
+            runner.invoke(app, ["discover", "--source", SAMPLE_DATA, "--name", "sample"])
+            runner.invoke(app, [
+                "project", "frame", "--project-id", "none_yet", "--source", "sample",
+                "--name", "None yet", "--goal", "Analyse inspection scores over time",
+            ])
+            result = runner.invoke(app, ["certify", "--project-id", "none_yet"])
+            assert result.exit_code == 0, result.output
+            assert "No certified questions." in result.output
+            assert "remain valid" not in result.output
+        finally:
+            get_settings.cache_clear()
+
+    def test_second_certify_after_a_demotion_reports_no_valid_badges(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HEADWATER_DATA_DIR", str(tmp_path))
+        get_settings.cache_clear()
+        try:
+            assert _setup_certified_question(
+                tmp_path, SAMPLE_DATA, "sample", "cert_twice",
+                "Analyse inspection scores over time",
+            )
+            store = HeadwaterStore(tmp_path / "h2_metadata.db")
+            store.init()
+            try:
+                for p in store.get_profiles("sample"):
+                    _inject_null_drift(store, "sample", p["table_name"], p["column_name"])
+            finally:
+                store.close()
+            first = runner.invoke(app, ["certify", "--project-id", "cert_twice"])
+            assert "DEMOTED" in first.output, first.output
+            second = runner.invoke(app, ["certify", "--project-id", "cert_twice"])
+            assert "No certified questions." in second.output, second.output
+        finally:
+            get_settings.cache_clear()
+
     def test_certify_unchanged_source_no_demotions(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HEADWATER_DATA_DIR", str(tmp_path))
         get_settings.cache_clear()
@@ -105,9 +143,8 @@ class TestCertificationBaseline:
             )
             result = runner.invoke(app, ["certify", "--project-id", "cert_stable"])
             assert result.exit_code == 0, result.output
-            assert "All certified questions remain valid" in result.output or \
-                   "No profile drift" in result.output or \
-                   "newly certified" in result.output.lower()
+            assert "No profile drift" in result.output
+            assert "All certified questions remain valid" in result.output
         finally:
             get_settings.cache_clear()
 

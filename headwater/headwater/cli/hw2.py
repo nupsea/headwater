@@ -421,10 +421,16 @@ def certify(
         console.print(
             f"\n[green]{len(report.newly_certified)} question(s) newly certified.[/green]"
         )
-    else:
+    elif report.still_certified:
+        others = len(report.unchanged) - len(report.still_certified)
         console.print(
             f"\n[green]All certified questions remain valid.[/green] "
-            f"({len(report.unchanged)} unchanged)"
+            f"({len(report.still_certified)} certified, {others} not certified)"
+        )
+    else:
+        console.print(
+            f"\n[yellow]No certified questions.[/yellow] "
+            f"({len(report.unchanged)} not certified)"
         )
 
     if report.newly_certified:

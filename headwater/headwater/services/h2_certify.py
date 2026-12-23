@@ -58,6 +58,7 @@ class CertificationReport:
     demotions: list[DemotionRecord] = field(default_factory=list)
     newly_certified: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
+    still_certified: list[str] = field(default_factory=list)  # a subset of unchanged
 
 
 def evaluate_and_certify(
@@ -80,6 +81,8 @@ def evaluate_and_certify(
             report.newly_certified.append(question["id"])
         else:
             report.unchanged.append(question["id"])
+            if settled.decision.state == "certified":
+                report.still_certified.append(question["id"])
     return report
 
 
