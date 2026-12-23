@@ -1,6 +1,7 @@
 # Headwater — Design and Implementation Plan: "One Badge, Measured"
 
-Status: IN PROGRESS. P0, P1 and P2 are implemented; P3 is next.
+Status: IN PROGRESS. P0 to P3 are implemented. P4 has its guide and templates; the five sessions
+and the gate decision are still to do.
 Date: 2026-12-21.
 Style: ASD-STE100 Simplified Technical English. Code names stay as they are in the code.
 Input: `HEADWATER_CTO_REVIEW.md` (findings F1 to F10).
