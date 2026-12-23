@@ -142,6 +142,17 @@ def promote_query(store: HeadwaterStore, project_id: str, title: str, sql: str) 
     if result.error:
         raise QueryFailedError(result.error)
 
+    return track_query(store, project_id, title, sql)
+
+
+def query_question_id(project_id: str, sql: str) -> str:
+    """The same SQL always gets the same question."""
+    return f"{project_id}:user:{hashlib.sha1(sql.encode('utf-8')).hexdigest()[:8]}"
+
+
+def track_query(store: HeadwaterStore, project_id: str, title: str, sql: str) -> str:
+    """Store SQL as a question without running it. Returns the question id."""
+    source_name = store.get_project_sources(project_id)[0]["source_name"]
     # What the SQL reads, for display and gap detection. The checks do not rely
     # on this list: they read the SQL again each time.
     catalog = {
@@ -150,8 +161,7 @@ def promote_query(store: HeadwaterStore, project_id: str, title: str, sql: str) 
     }
     needed_columns = sorted(extract_lineage(sql, catalog).columns)
 
-    digest = hashlib.sha1(sql.encode("utf-8")).hexdigest()[:8]
-    question_id = f"{project_id}:user:{digest}"
+    question_id = query_question_id(project_id, sql)
     store.upsert_question(
         question_id,
         project_id=project_id,

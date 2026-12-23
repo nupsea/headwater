@@ -64,6 +64,11 @@ def _schema_name(source_name: str) -> str:
     return source_name.replace("-", "_").replace(".", "_")
 
 
+def is_local_source(store: HeadwaterStore, source_name: str) -> bool:
+    """True if queries run on an in-memory copy of the source, not on a warehouse."""
+    return str((store.get_source(source_name) or {}).get("type")) in _MATERIALIZABLE
+
+
 def materialize_source(
     store: HeadwaterStore, source_name: str
 ) -> tuple[duckdb.DuckDBPyConnection, str]:

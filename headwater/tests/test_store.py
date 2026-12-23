@@ -261,3 +261,33 @@ def test_a_new_snapshot_replaces_what_the_old_one_said(tmp_path):
         assert [r["from_column"] for r in store.get_relationships("s")] == ["a"]
     finally:
         store.close()
+
+
+def test_ingesting_again_keeps_what_people_wrote(tmp_path):
+    from headwater.services.h2_catalog import update_column
+    from headwater.services.h2_source import discover_and_persist, ingest_tables
+
+    path = tmp_path / "data"
+    path.mkdir()
+    (path / "zones.csv").write_text("zone_id,label\n" + "".join(f"{i},z{i}\n" for i in range(30)))
+    store = HeadwaterStore(tmp_path / "h2.db")
+    store.init()
+    try:
+        discover_and_persist(str(path), store=store, name="s")
+        update_column(
+            store, "s", "zones", "label", description="Mine", semantic_type="name", lock=True
+        )
+        update_column(store, "s", "zones", "zone_id", description="Also mine")
+        discover_and_persist(str(path), store=store, name="s")
+        ingest_tables(store, "s", ["zones"])
+        columns = {c["name"]: c for c in store.get_columns("s", "zones")}
+        label = columns["label"]
+        assert (label["description"], label["semantic_type"], bool(label["locked"])) == (
+            "Mine",
+            "name",
+            True,
+        )
+        assert columns["zone_id"]["description"] == "Also mine"
+        assert not columns["zone_id"]["locked"]
+    finally:
+        store.close()

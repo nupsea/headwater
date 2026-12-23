@@ -14,6 +14,7 @@ from typing import Any
 
 from bench.cases import Case
 from bench.datasets import DEFAULT_SEEDS, GENERATORS, Dataset
+from headwater.analyzer.llm import LLMProvider, get_provider
 from headwater.core.config import get_settings
 from headwater.core.store import HeadwaterStore
 from headwater.services.h2_certify import evaluate_and_certify
@@ -27,7 +28,7 @@ PROJECT = "bench"
 TOLERANCE = 1e-6
 
 
-class ApprovingJudge:
+class ApprovingJudge(LLMProvider):
     """Always approves, so only the deterministic checks can withhold a badge."""
 
     async def analyze(self, prompt: str, system: str = "") -> dict[str, Any]:
@@ -38,8 +39,6 @@ class ConfiguredJudge(ApprovingJudge):
     """The user's LLM, asked only about the case's own question to save time."""
 
     def __init__(self) -> None:
-        from headwater.analyzer.llm import get_provider
-
         self.provider = get_provider(get_settings(), store=None)
         self.title = ""
 

@@ -432,6 +432,27 @@ def certify(
             console.print(f"  [green]CERTIFIED[/green]  {qid}")
 
 
+@app.command()
+def mcp(
+    db: Annotated[
+        Path | None, typer.Option("--db", help="Store file. Default: the current data folder.")
+    ] = None,
+    record: Annotated[
+        bool,
+        typer.Option("--record", help="Let verify_query save queries that ran. Default: off."),
+    ] = False,
+) -> None:
+    """Serve trust states to AI agents over MCP (stdio). Read-only unless --record is set."""
+    try:
+        from headwater.mcp.server import build_server
+    except ModuleNotFoundError as exc:
+        if exc.name is None or not exc.name.startswith("mcp"):
+            raise
+        typer.echo("The MCP server needs an extra: uv sync --extra mcp", err=True)
+        raise typer.Exit(1) from exc
+    build_server(db or _default_store_path(), record=record).run("stdio")
+
+
 @catalog_app.command("show")
 def catalog_show(
     source: str = typer.Option(..., "--source", help="Source name."),

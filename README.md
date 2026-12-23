@@ -78,6 +78,29 @@ Other commands (`uv run hw2 <command> --help` lists the options):
 
 Data is stored in `~/.headwater`. Set `HEADWATER_DATA_DIR` to use another folder.
 
+## Use it from an AI agent
+
+An MCP server gives an agent the same trust states as the app. For Claude Code, from the
+repository root:
+
+```bash
+(cd headwater && uv sync --extra mcp)
+claude mcp add headwater -- uv run --directory "$PWD/headwater" hw2 mcp
+```
+
+| Tool | What it gives |
+|---|---|
+| `get_context` | Goal, tables, column meanings, valid joins, open gaps |
+| `verify_query` | The trust state of any SELECT, what is wrong, and how to fix it |
+| `certification_status` | The state, reasons, checks, and history of each question |
+
+The server reads a copy of the metadata and changes nothing, unless you start it with
+`--record`. It never returns rows, and it hides the values of columns that look personal
+(names, e-mails, identifiers, free text). That detection works on column names, types, and
+patterns, so it can miss one: column names, descriptions, common values, and minimum and
+maximum values of other columns do go to the agent's model provider. A new query stays
+"draft" until you certify it in the app. [The demo](design/DEMO_SCRIPT.md) takes 10 minutes.
+
 ## Sources
 
 | Status | Connectors |

@@ -144,3 +144,18 @@ def test_no_finding_without_numeric_data():
         summarize_answer(chart_spec={"type": "line", "x": "p", "y": "v"}, columns=[], rows=[])
         is None
     )
+
+
+def test_weekday_names_are_not_a_timeline():
+    rows = [{"week_day": d, "exams": n} for d, n in (("Friday", 213), ("Monday", 558))]
+    spec = infer_chart_spec(["week_day", "exams"], rows)
+    assert spec["type"] == "bar"
+    finding = summarize_answer(chart_spec=spec, columns=["week_day", "exams"], rows=rows)
+    assert finding is not None and finding.headline.startswith("Monday has the highest")
+
+
+def test_a_trend_is_read_in_date_order():
+    rows = [{"day": d, "n": n} for d, n in (("2026-01-03", 30), ("2026-01-01", 10))]
+    spec = infer_chart_spec(["day", "n"], rows)
+    finding = summarize_answer(chart_spec=spec, columns=["day", "n"], rows=rows)
+    assert finding is not None and "rose 200%" in finding.headline
