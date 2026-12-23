@@ -115,7 +115,13 @@ def infer_chart_spec(
     if not numeric or not non_numeric:
         return {"type": "table"}
     x, y = non_numeric[0], numeric[0]
-    return {"type": "line" if _TEMPORAL_HINT.search(x) else "bar", "x": x, "y": y}
+    # The name alone is not enough: weekday names are not a timeline.
+    timeline = _TEMPORAL_HINT.search(x) and all(_is_date(r.get(x)) for r in sample)
+    return {"type": "line" if timeline else "bar", "x": x, "y": y}
+
+
+def _is_date(value: Any) -> bool:
+    return value is None or re.match(r"\d{4}-\d{2}", str(value)) is not None
 
 
 def summarize_answer(
@@ -234,6 +240,8 @@ def _temporal_finding(
     series = [(t, v) for t, v in series if v is not None]
     if not series:
         return None
+    if all(t is not None and _is_date(t) for t, _ in series):
+        series.sort(key=lambda p: str(p[0]))  # SQL without ORDER BY has no order
     name = _measure_name(y)
     first_val, last_val = series[0][1], series[-1][1]
     peak_t, peak_v = max(series, key=lambda p: p[1])

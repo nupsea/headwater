@@ -12,7 +12,7 @@ from __future__ import annotations
 import duckdb
 import pytest
 
-from headwater.core.config import HeadwaterSettings
+from headwater.core.config import HeadwaterSettings, get_settings
 from headwater.core.store import HeadwaterStore
 from headwater.services.h2_execute import (
     execute_answers,
@@ -191,27 +191,22 @@ def test_unreachable_warehouse_degrades_to_per_answer_errors(warehouse, monkeypa
 
 def test_verified_empty_table_fails_no_misleading():
     """A question needing a PROFILED 0-row table cannot read as answerable."""
-    from headwater.services.h2_readiness import evaluate_question
+    from headwater.trust import DEFAULT_POLICY, EvidenceInputs, Lineage, evaluate_contracts
 
-    q = {
-        "id": "q1",
-        "title": "t",
-        "answerability": "answerable",
-        "question": {"needed_columns": ["data.t.a", "data.t.b"]},
-    }
-    r = evaluate_question(
-        question=q,
-        profile_map={"data.t.a": {}, "data.t.b": {}},
-        high_priority_open=set(),
-        conflicting_cols=set(),
-        snapshot_id=None,
-        eda_contract={"passed": True, "note": "ok", "evidence": {}},
-        empty_tables={"data.t"},
+    contracts = evaluate_contracts(
+        question_id="q1",
+        lineage=Lineage(columns=frozenset({"data.t.a", "data.t.b"})),
+        evidence=EvidenceInputs(
+            "p",
+            "wh",
+            profile_map={"data.t.a": {}, "data.t.b": {}},
+            empty_tables=frozenset({"data.t"}),
+        ),
+        policy=DEFAULT_POLICY,
     )
-    nm = next(c for c in r.contracts if c.contract_type == "no_misleading")
-    assert not nm.passed
+    nm = next(c for c in contracts if c.contract_type == "no_misleading")
+    assert nm.status == "fail"
     assert "EMPTY" in nm.note
-    assert r.state == "draft"  # never certifiable on an empty table
 
 
 def test_stats_refresh_flips_staleness_fingerprint(warehouse, tmp_path):
@@ -238,8 +233,13 @@ def test_stats_refresh_flips_staleness_fingerprint(warehouse, tmp_path):
     assert fp_before != fp_after
 
 
-def test_reasoning_engine_recompute_on_warehouse(warehouse, tmp_path):
+def test_reasoning_engine_recompute_on_warehouse(warehouse, tmp_path, monkeypatch):
     """Engine recompute must complete on a schema+stats (no local data) source."""
+    # propose_relevance reads the global settings, which default to a live Ollama.
+    monkeypatch.setenv("HEADWATER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEADWATER_LLM_PROVIDER", "none")
+    monkeypatch.setenv("HEADWATER_REASONING_ENGINE", "true")
+    get_settings.cache_clear()
     from headwater.services.h2_pipeline import recompute_project
     from headwater.services.h2_project import frame_project, propose_relevance
 
@@ -272,3 +272,4 @@ def test_reasoning_engine_recompute_on_warehouse(warehouse, tmp_path):
     # The engine must have produced questions and verdicts (fail-closed is fine;
     # silent emptiness is not).
     assert warehouse.list_questions("p_wh")
+    get_settings.cache_clear()

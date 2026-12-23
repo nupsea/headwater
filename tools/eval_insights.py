@@ -24,136 +24,13 @@ from __future__ import annotations
 
 import argparse
 import os
-import random
 import sys
 import tempfile
-from datetime import datetime, timedelta
 from pathlib import Path
 
-import duckdb
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "headwater"))
 
-# ── Dataset generators (synthetic, domain-diverse, never seen by the engine) ──
-
-
-def gen_ecommerce(path: Path, seed: int = 7) -> dict:
-    """Online retail: customers, products, orders (joins, money, flags, time)."""
-    rng = random.Random(seed)
-    con = duckdb.connect(str(path))
-    segments = ["consumer", "small_business", "enterprise"]
-    regions = ["north", "south", "east", "west", "central"]
-    categories = ["electronics", "home", "apparel", "sports", "beauty", "grocery"]
-    channels = ["web", "mobile_app", "marketplace", "phone"]
-
-    con.execute("CREATE TABLE customers (customer_id INTEGER, segment VARCHAR, region VARCHAR, signup_date DATE, is_loyalty_member INTEGER)")
-    base = datetime(2023, 1, 1)
-    for i in range(800):
-        con.execute(
-            "INSERT INTO customers VALUES (?, ?, ?, ?, ?)",
-            (
-                i,
-                rng.choices(segments, weights=[70, 22, 8])[0],
-                rng.choice(regions),
-                (base + timedelta(days=rng.randint(0, 700))).date(),
-                int(rng.random() < 0.35),
-            ),
-        )
-
-    con.execute("CREATE TABLE products (product_id INTEGER, category VARCHAR, unit_price DOUBLE, is_discontinued INTEGER)")
-    for i in range(120):
-        cat = rng.choice(categories)
-        price = {
-            "electronics": rng.uniform(80, 1200), "home": rng.uniform(15, 300),
-            "apparel": rng.uniform(10, 150), "sports": rng.uniform(20, 400),
-            "beauty": rng.uniform(5, 90), "grocery": rng.uniform(2, 40),
-        }[cat]
-        con.execute("INSERT INTO products VALUES (?, ?, ?, ?)", (i, cat, round(price, 2), int(rng.random() < 0.1)))
-
-    con.execute(
-        "CREATE TABLE orders (order_id INTEGER, customer_id INTEGER, product_id INTEGER, "
-        "order_date TIMESTAMP, quantity INTEGER, order_amount DOUBLE, sales_channel VARCHAR, was_returned INTEGER)"
-    )
-    for i in range(12_000):
-        cid = rng.randint(0, 799)
-        pid = rng.randint(0, 119)
-        price = con.execute("SELECT unit_price FROM products WHERE product_id=?", (pid,)).fetchone()[0]
-        qty = rng.choices([1, 2, 3, 5], weights=[70, 18, 8, 4])[0]
-        # Seasonal + channel effects so trends/rankings have real structure.
-        day = rng.randint(0, 700)
-        season_boost = 1.6 if (day % 365) > 320 else 1.0
-        channel = rng.choices(channels, weights=[45, 30, 20, 5])[0]
-        amount = round(price * qty * season_boost * rng.uniform(0.9, 1.1), 2)
-        con.execute(
-            "INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (i, cid, pid, base + timedelta(days=day, hours=rng.randint(6, 23)), qty, amount,
-             channel, int(rng.random() < (0.12 if channel == "marketplace" else 0.04))),
-        )
-    con.close()
-    return {
-        "name": "shopnova",
-        "goal": "Understand revenue drivers and customer purchasing behavior across regions and channels",
-        "tables": ["customers", "products", "orders"],
-        "rels": [
-            ("orders", "customer_id", "customers", "customer_id"),
-            ("orders", "product_id", "products", "product_id"),
-        ],
-    }
-
-
-def gen_fleet(path: Path, seed: int = 21) -> dict:
-    """Logistics fleet: vehicles, drivers, trips (durations, fuel, incidents)."""
-    rng = random.Random(seed)
-    con = duckdb.connect(str(path))
-    vtypes = ["box_truck", "van", "semi", "refrigerated"]
-    depots = ["harborview", "eastgate", "midtown", "airport_park"]
-
-    con.execute("CREATE TABLE vehicles (vehicle_id INTEGER, vehicle_type VARCHAR, depot VARCHAR, model_year INTEGER, is_electric INTEGER)")
-    for i in range(60):
-        con.execute(
-            "INSERT INTO vehicles VALUES (?, ?, ?, ?, ?)",
-            (i, rng.choice(vtypes), rng.choice(depots), rng.randint(2015, 2024), int(rng.random() < 0.2)),
-        )
-
-    con.execute("CREATE TABLE drivers (driver_id INTEGER, home_depot VARCHAR, hire_date DATE, safety_rating DOUBLE)")
-    base = datetime(2022, 6, 1)
-    for i in range(90):
-        con.execute(
-            "INSERT INTO drivers VALUES (?, ?, ?, ?)",
-            (i, rng.choice(depots), (base + timedelta(days=rng.randint(0, 600))).date(),
-             round(rng.uniform(2.5, 5.0), 2)),
-        )
-
-    con.execute(
-        "CREATE TABLE trips (trip_id INTEGER, vehicle_id INTEGER, driver_id INTEGER, "
-        "departed_at TIMESTAMP, trip_minutes DOUBLE, distance_km DOUBLE, fuel_liters DOUBLE, "
-        "delay_minutes DOUBLE, had_incident INTEGER)"
-    )
-    for i in range(9_000):
-        vid = rng.randint(0, 59)
-        vt = con.execute("SELECT vehicle_type FROM vehicles WHERE vehicle_id=?", (vid,)).fetchone()[0]
-        dist = {"box_truck": rng.uniform(20, 220), "van": rng.uniform(5, 120),
-                "semi": rng.uniform(150, 900), "refrigerated": rng.uniform(40, 400)}[vt]
-        speed = rng.uniform(38, 65)
-        minutes = dist / speed * 60 * rng.uniform(0.95, 1.25)
-        day = rng.randint(0, 540)
-        # Winter delays so trends move; depot effects so rankings differentiate.
-        delay = max(0.0, rng.gauss(8 if (day % 365) < 60 else 3, 6))
-        con.execute(
-            "INSERT INTO trips VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (i, vid, rng.randint(0, 89), base + timedelta(days=day, hours=rng.randint(4, 22)),
-             round(minutes, 1), round(dist, 1), round(dist * rng.uniform(0.18, 0.42), 1),
-             round(delay, 1), int(rng.random() < 0.015)),
-        )
-    con.close()
-    return {
-        "name": "routepulse",
-        "goal": "Find where delivery delays and fuel costs concentrate across the fleet and depots",
-        "tables": ["vehicles", "drivers", "trips"],
-        "rels": [
-            ("trips", "vehicle_id", "vehicles", "vehicle_id"),
-            ("trips", "driver_id", "drivers", "driver_id"),
-        ],
-    }
-
+from bench.datasets import Dataset, ecommerce, fleet  # noqa: E402
 
 # ── Pipeline run ───────────────────────────────────────────────────────────────
 
@@ -173,7 +50,14 @@ def run_dataset(gen, label: str) -> list[str]:
     from headwater.services.h2_source import discover_and_persist, ingest_tables
 
     db = workdir / f"{label}.duckdb"
-    meta = gen(db)
+    data: Dataset = gen()
+    data.write(db)
+    meta = {
+        "name": data.name,
+        "goal": data.goal,
+        "tables": list(data.tables),
+        "rels": data.rels,
+    }
     settings = get_settings()
     settings.reasoning_engine = True
 
@@ -275,7 +159,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default="all", choices=["ecommerce", "fleet", "all"])
     args = ap.parse_args()
-    gens = {"ecommerce": gen_ecommerce, "fleet": gen_fleet}
+    gens = {"ecommerce": ecommerce, "fleet": fleet}
     selected = gens if args.dataset == "all" else {args.dataset: gens[args.dataset]}
 
     all_failures: dict[str, list[str]] = {}

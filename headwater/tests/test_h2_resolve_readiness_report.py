@@ -16,7 +16,9 @@ SAMPLE_DATA = str(Path(__file__).resolve().parents[2] / "data" / "sample")
 RADIOLOGY_DATA = str(Path(__file__).resolve().parents[2] / "data" / "radiology")
 
 
-def _setup_project(tmp_path: Path, source_path: str, source_name: str, project_id: str, goal: str) -> None:
+def _setup_project(
+    tmp_path: Path, source_path: str, source_name: str, project_id: str, goal: str
+) -> None:
     """Helper: discover source and frame project in an isolated store."""
     result = runner.invoke(
         app,
@@ -168,7 +170,7 @@ class TestReadinessContracts:
             )
             result = runner.invoke(app, ["readiness", "--project-id", "readiness_all"])
             assert result.exit_code == 0, result.output
-            assert "CERTIFIED" in result.output or "DRAFT" in result.output or "CANNOT ANSWER" in result.output
+            assert any(s in result.output for s in ("CERTIFIED", "DRAFT", "CANNOT ANSWER"))
         finally:
             get_settings.cache_clear()
 
@@ -224,7 +226,8 @@ class TestReadinessContracts:
                         )
                     if any(not c.passed for c in q.contracts):
                         assert q.state != "certified", (
-                            f"Question {q.question_id} has failing contracts but is marked certified"
+                            f"Question {q.question_id} has failing contracts "
+                            "but is marked certified"
                         )
             finally:
                 store.close()
@@ -247,7 +250,7 @@ class TestReadinessContracts:
             store = HeadwaterStore(tmp_path / "h2_metadata.db")
             store.init()
             try:
-                report = evaluate_project_readiness(store, "readiness_persist")
+                evaluate_project_readiness(store, "readiness_persist")
                 questions = store.list_questions("readiness_persist")
                 for q in questions:
                     verdict_id = f"{q['id']}:verdict:latest"

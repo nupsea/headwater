@@ -11,8 +11,8 @@ from __future__ import annotations
 import pytest
 
 from headwater.core.store import HeadwaterStore
-from headwater.services.h2_readiness import _columns_with_satisfying_claim
 from headwater.services.h2_resolve import _parse_enum_table, define_card
+from headwater.trust import columns_with_satisfying_claim
 
 # ── Parser ──────────────────────────────────────────────────────────────────
 
@@ -76,7 +76,7 @@ def test_define_card_writes_a_locked_column_claim(store):
     assert (result["table"], result["column"]) == ("events", "patient_type")
 
     claims = store.list_semantic_claims("p1")
-    assert _columns_with_satisfying_claim(claims) == {"events.patient_type"}
+    assert columns_with_satisfying_claim(claims) == {"events.patient_type"}
     bound = next(c for c in claims if c["column_name"] == "patient_type")
     assert bound["locked"]
     assert bound["claim"]["value"] == {"A": "Adult", "H": "Household"}
@@ -127,10 +127,10 @@ def test_define_then_get_resolve_rehydrates_definition(store):
     define_card(store, "p1", card_id, "| code | meaning |\n| --- | --- |\n| A | Adult |")
 
     from headwater.api.routes.h2 import _claim_display
-    from headwater.services.h2_readiness import _columns_with_satisfying_claim
+    from headwater.trust import columns_with_satisfying_claim
 
     claims = store.list_semantic_claims("p1")
-    assert "events.patient_type" in _columns_with_satisfying_claim(claims)
+    assert "events.patient_type" in columns_with_satisfying_claim(claims)
     claim = next(c for c in claims if c["column_name"] == "patient_type")
     assert "| A | Adult |" in _claim_display(claim)
 

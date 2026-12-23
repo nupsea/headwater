@@ -1,6 +1,6 @@
 # Headwater 2 — Code Audit (keep / mine / cut)
 
-Status: Draft. Companion to `HEADWATER2_VISION.md` and `HEADWATER2_PERSONAS.md`.
+Status: Historical record. The H1 removal it led to is done (`H1_REMOVAL.md`). Companion to `HEADWATER2_VISION.md` and `HEADWATER2_PERSONAS.md`.
 Audited 2026-05-27 against the H1 tree.
 
 Verdict: strangler, not rewrite. The spine is healthy and contains two buried kernels

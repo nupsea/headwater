@@ -269,7 +269,7 @@ def readiness(
 
     store = _open_h2_store(store_path)
     try:
-        report = evaluate_project_readiness(store, project_id)
+        report = evaluate_project_readiness(store, project_id, actor="cli")
     finally:
         store.close()
 
@@ -277,6 +277,7 @@ def readiness(
     console.print(
         f"  Certified: {report.certified_count}  |  "
         f"Draft: {report.draft_count}  |  "
+        f"Demoted: {report.demoted_count}  |  "
         f"Cannot answer: {report.cannot_answer_count}"
     )
     console.print()
@@ -393,7 +394,7 @@ def certify(
 
     store = _open_h2_store(store_path)
     try:
-        report = evaluate_and_certify(store, project_id)
+        report = evaluate_and_certify(store, project_id, actor="cli")
     finally:
         store.close()
 
@@ -420,15 +421,42 @@ def certify(
         console.print(
             f"\n[green]{len(report.newly_certified)} question(s) newly certified.[/green]"
         )
-    else:
+    elif report.still_certified:
+        others = len(report.unchanged) - len(report.still_certified)
         console.print(
             f"\n[green]All certified questions remain valid.[/green] "
-            f"({len(report.unchanged)} unchanged)"
+            f"({len(report.still_certified)} certified, {others} not certified)"
+        )
+    else:
+        console.print(
+            f"\n[yellow]No certified questions.[/yellow] "
+            f"({len(report.unchanged)} not certified)"
         )
 
     if report.newly_certified:
         for qid in report.newly_certified:
             console.print(f"  [green]CERTIFIED[/green]  {qid}")
+
+
+@app.command()
+def mcp(
+    db: Annotated[
+        Path | None, typer.Option("--db", help="Store file. Default: the current data folder.")
+    ] = None,
+    record: Annotated[
+        bool,
+        typer.Option("--record", help="Let verify_query save queries that ran. Default: off."),
+    ] = False,
+) -> None:
+    """Serve trust states to AI agents over MCP (stdio). Read-only unless --record is set."""
+    try:
+        from headwater.mcp.server import build_server
+    except ModuleNotFoundError as exc:
+        if exc.name is None or not exc.name.startswith("mcp"):
+            raise
+        typer.echo("The MCP server needs an extra: uv sync --extra mcp", err=True)
+        raise typer.Exit(1) from exc
+    build_server(db or _default_store_path(), record=record).run("stdio")
 
 
 @catalog_app.command("show")

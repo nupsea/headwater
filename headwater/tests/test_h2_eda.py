@@ -176,7 +176,10 @@ class TestEDARunner:
                 questions = store.list_questions("eda_contract")
                 for q in questions:
                     contracts = store.list_readiness_contracts(q["id"])
-                    ic = next((c for c in contracts if c["contract_type"] == "insight_confidence"), None)
+                    ic = next(
+                        (c for c in contracts if c["contract_type"] == "insight_confidence"),
+                        None,
+                    )
                     assert ic is not None, (
                         f"Expected insight_confidence contract for {q['id']}"
                     )
@@ -200,7 +203,9 @@ class TestEDARunner:
                 if len(report.findings) >= 2:
                     first = report.findings[0].effect_size * report.findings[0].confidence
                     second = report.findings[1].effect_size * report.findings[1].confidence
-                    assert first >= second, "Findings must be sorted by effect_size × confidence DESC"
+                    assert first >= second, (
+                        "Findings must be sorted by effect_size × confidence DESC"
+                    )
             finally:
                 store.close()
         finally:
@@ -253,7 +258,7 @@ class TestEDAReadinessIntegration:
                     assert ic is not None, (
                         f"insight_confidence contract missing for {q['id']}"
                     )
-                    assert "EDA" in (ic.get("note") or "") or ic.get("passed") in (0, 1, True, False)
+                    assert "EDA" in (ic.get("note") or "") or ic.get("passed") in (0, 1)
             finally:
                 store.close()
         finally:

@@ -188,7 +188,7 @@ def _match_descriptions(
                 payload = raw[key]
                 break
 
-    pairs: list[tuple[str, str]] = []
+    pairs: list[tuple[str, Any]] = []
     if isinstance(payload, dict):
         pairs = [(str(k), v) for k, v in payload.items()]
     elif isinstance(payload, list):

@@ -1,6 +1,8 @@
 # Headwater — Reasoning Engine: Architecture & Implementation Proposal
 
-Status: PROPOSAL / build plan. Reconciles `design/HEADWATER_NEXT_DIRECTION.md` with the
+Status: PAUSED 2026-12-21, superseded as the current direction by `HEADWATER_IMPLEMENTATION_PLAN.md`.
+P1 is built. P2 is partly built. The rest of P2, P3, and P4 wait for the decision gate.
+Original status: PROPOSAL / build plan. Reconciles `design/HEADWATER_NEXT_DIRECTION.md` with the
 technical review of it. Supersedes the *sequencing and dependency* choices in the
 direction doc where they conflict; keeps its diagnosis and target architecture.
 Date: 2026-06-04.

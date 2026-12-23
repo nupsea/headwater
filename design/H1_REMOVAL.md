@@ -1,5 +1,6 @@
 # H1 Removal — what was kept, salvaged, and removed
 
+Status: Historical record. Done.
 Date: 2026-06-02. Branch: `chore/h1-removal`. The app is now Headwater 2 only.
 
 The H2 stack was already fully decoupled from H1 (it imported none of `explorer/`,

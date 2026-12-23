@@ -11,8 +11,8 @@ from headwater.cli.hw2 import app
 from headwater.core.config import get_settings
 from headwater.core.store import HeadwaterStore
 from headwater.services.h2_answer import _measure_agg_expr, _resolve_col_info
-from headwater.services.h2_readiness import _columns_with_satisfying_claim
 from headwater.services.h2_resolve import confirm_duration_derivation
+from headwater.trust import columns_with_satisfying_claim
 
 runner = CliRunner()
 RADIOLOGY_DATA = str(Path(__file__).resolve().parents[2] / "data" / "radiology")
@@ -61,7 +61,7 @@ def test_confirm_writes_locked_derivation_claim_and_resolves_card(store):
     assert derivation["locked"]
 
     # The column now counts as satisfied, so the card clears on rebuild.
-    assert "cases.throughput_time" in _columns_with_satisfying_claim(claims)
+    assert "cases.throughput_time" in columns_with_satisfying_claim(claims)
 
     card = next(r for r in store.list_resolve_items("p1") if r["id"] == card_id)
     assert card["status"] == "resolved"

@@ -149,7 +149,6 @@ class TestSQLGeneration:
             store.init()
             try:
                 result = draft_project_answers(store, "ans_draft")
-                drafts = [a for a in result.answers if a.state == "draft"]
                 # A question with high-priority gaps should be draft
                 assert any(a.state in ("draft", "certified") for a in result.answers)
             finally:
@@ -239,7 +238,7 @@ class TestArtifactPersistence:
             store = HeadwaterStore(tmp_path / "h2_metadata.db")
             store.init()
             try:
-                result = draft_project_answers(store, "ans_persist")
+                draft_project_answers(store, "ans_persist")
                 questions = store.list_questions("ans_persist")
                 for q in questions:
                     artifact = store.get_answer_artifact(f"{q['id']}:answer:latest")

@@ -30,15 +30,14 @@ class _RejectingProvider:
 
 
 class _FlakyProvider:
-    """Certifies on the first call, then flips to reject — models the
+    """Certifies until ``flipped``, then rejects — models the
     non-determinism that was demoting already-certified answers on recertify."""
 
     def __init__(self) -> None:
-        self.calls = 0
+        self.flipped = False
 
     async def analyze(self, prompt: str, system: str = "") -> dict[str, Any]:
-        self.calls += 1
-        if self.calls == 1:
+        if not self.flipped:
             return {"verdict": "certified", "confidence": 0.9, "reasons": ["ok"]}
         return {"verdict": "reject", "confidence": 0.1, "reasons": ["changed my mind"]}
 
@@ -408,6 +407,7 @@ def test_recertify_is_idempotent_and_never_demotes(monkeypatch, tmp_path):
             certified_ids = {a.question_id for a in first.answers if a.state == "certified"}
             assert certified_ids, "expected at least one certified answer"
 
+            flaky.flipped = True
             # Recertify with the same (now-rejecting) provider: certified answers
             # are honored from the store and NOT demoted.
             second = finalize_project_answers(store, "idem_proj", provider=flaky)
@@ -490,23 +490,19 @@ def test_confidence_is_calculated_from_real_components(monkeypatch, tmp_path):
 
 def test_answer_confidence_blend_and_completeness():
     """Unit-level: the confidence is the weighted mean of its components."""
-    from headwater.analyzer.judge import JudgeResult
     from headwater.services.h2_pipeline import (
         _answer_confidence,
         _result_completeness,
     )
-
-    class _RQ:
-        readiness_pct = 80
-        contracts = [object()]  # non-empty → readiness factor counts
+    from headwater.trust import JudgeEvidence
 
     stats_full = {"row_count": 10, "columns": {"avg_x": {"dtype": "Float64", "null_count": 0}}}
     # readiness .8 (w1) + completeness 1.0 (w1) + verification .9 (w2) = 3.5/4 = .88
     conf, comps = _answer_confidence(
         executed_ok=True,
-        readiness_q=_RQ(),
+        readiness=80,
         result_stats=stats_full,
-        judge=JudgeResult(verdict="certified", confidence=0.9, reasons=[], available=True),
+        judge=JudgeEvidence(available=True, approves=True, verdict="certified", confidence=0.9),
     )
     assert comps == {"readiness": 0.8, "completeness": 1.0, "verification": 0.9}
     assert conf == round((0.8 + 1.0 + 2 * 0.9) / 4, 2)
@@ -517,8 +513,8 @@ def test_answer_confidence_blend_and_completeness():
 
     # No executed result → zero, no components.
     assert _answer_confidence(
-        executed_ok=False, readiness_q=None, result_stats={},
-        judge=JudgeResult(verdict="pending", confidence=0.0, reasons=[], available=False),
+        executed_ok=False, readiness=None, result_stats={},
+        judge=JudgeEvidence(available=False, approves=False, verdict="pending"),
     ) == (0.0, {})
 
 
@@ -652,7 +648,7 @@ def test_rebuild_preserves_deferred_and_purges_stale(monkeypatch, tmp_path):
 
 def test_locked_definition_supersedes_placeholders_not_conflicting():
     """A locked definition + leftover bootstrap/relevance claims is NOT a conflict."""
-    from headwater.services.h2_readiness import _find_conflicting_claims
+    from headwater.trust import find_conflicting_claims
 
     claims = [
         # Empty bootstrap enum placeholder (proposed) for the same column.
@@ -689,12 +685,12 @@ def test_locked_definition_supersedes_placeholders_not_conflicting():
         },
     ]
 
-    assert _find_conflicting_claims(claims) == set()
+    assert find_conflicting_claims(claims) == set()
 
 
 def test_genuine_definition_conflicts_are_flagged():
     """needs_review markers and two disagreeing locked definitions DO conflict."""
-    from headwater.services.h2_readiness import _find_conflicting_claims
+    from headwater.trust import find_conflicting_claims
 
     claims = [
         # Resource ingester found two sources disagreeing -> needs_review.
@@ -722,7 +718,7 @@ def test_genuine_definition_conflicts_are_flagged():
         },
     ]
 
-    assert _find_conflicting_claims(claims) == {
+    assert find_conflicting_claims(claims) == {
         "cases.throughput_time",
         "cases.site",
     }

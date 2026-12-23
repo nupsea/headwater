@@ -12,7 +12,7 @@ from typing import Any, Literal, cast
 import duckdb
 
 from headwater.connectors.registry import get_connector
-from headwater.core.models import DiscoveryResult, SourceConfig
+from headwater.core.models import ColumnInfo, DiscoveryResult, SourceConfig
 from headwater.core.store import HeadwaterStore
 from headwater.profiler.engine import discover
 from headwater.profiler.schema import extract_schema
@@ -148,7 +148,9 @@ def discover_and_persist(
         connector.load_to_duckdb(con, schema_name)
 
     discovery = discover(con, schema_name, config, sample_size=sample_size)
-    snapshot_id = f"{config.name}:{discovery.discovered_at.strftime('%Y%m%dT%H%M%S')}"
+    # UTC, like ``ingest_tables``: ids from the two must sort in time order.
+    captured = discovery.discovered_at.astimezone(UTC)
+    snapshot_id = f"{config.name}:{captured.strftime('%Y%m%dT%H%M%S%f')}"
 
     store.upsert_source(config.name, config.type, config.path, config.uri)
     store.record_source_snapshot(
@@ -173,18 +175,7 @@ def discover_and_persist(
             selected=True,
         )
         for ordinal, column in enumerate(table.columns):
-            store.upsert_column(
-                config.name,
-                table.name,
-                column.name,
-                column.dtype,
-                nullable=column.nullable,
-                is_primary_key=column.is_primary_key,
-                description=column.description,
-                semantic_type=column.semantic_type,
-                ordinal=ordinal,
-                locked=column.locked,
-            )
+            _upsert_discovered_column(store, config.name, table.name, column, ordinal)
 
     for profile in discovery.profiles:
         store.upsert_profile(
@@ -208,8 +199,47 @@ def discover_and_persist(
             relationship.referential_integrity,
             snapshot_id=snapshot_id,
         )
+    store.drop_stale_relationships(config.name, snapshot_id)
 
     return H2DiscoveryOutcome(discovery=discovery, snapshot_id=snapshot_id)
+
+
+def _kept_edits(
+    store: HeadwaterStore, source_name: str, table_name: str, column_name: str
+) -> dict[str, Any]:
+    """The description, type, and lock a column already has. Ingesting again keeps them."""
+    stored = next(
+        (c for c in store.get_columns(source_name, table_name) if c["name"] == column_name), {}
+    )
+    kind = stored.get("semantic_type")
+    return {
+        "description": stored.get("description"),
+        # Discovery sets "primary_key" itself, and must be able to take it back.
+        "semantic_type": None if kind == "primary_key" and not stored.get("locked") else kind,
+        "locked": bool(stored.get("locked")),
+    }
+
+
+def _upsert_discovered_column(
+    store: HeadwaterStore, source_name: str, table_name: str, column: ColumnInfo, ordinal: int
+) -> None:
+    kept = _kept_edits(store, source_name, table_name, column.name)
+    if not kept["locked"]:
+        kept = {
+            "description": kept["description"] or column.description,
+            "semantic_type": kept["semantic_type"] or column.semantic_type,
+            "locked": column.locked,
+        }
+    store.upsert_column(
+        source_name,
+        table_name,
+        column.name,
+        column.dtype,
+        nullable=column.nullable,
+        is_primary_key=column.is_primary_key,
+        ordinal=ordinal,
+        **kept,
+    )
 
 
 def _config_from_source(src: dict[str, Any]) -> SourceConfig:
@@ -298,7 +328,7 @@ def ingest_tables(
     connector = get_connector(config.type)
     connector.connect(config)
     schema_name = config.name.replace("-", "_").replace(".", "_")
-    snapshot_id = f"{config.name}:{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}"
+    snapshot_id = f"{config.name}:{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}"
     profiled = config.type in _MATERIALIZABLE
     done: list[str] = []
     failed: list[dict[str, str]] = []
@@ -331,18 +361,7 @@ def ingest_tables(
                     selected=True,
                 )
                 for ordinal, column in enumerate(table.columns):
-                    store.upsert_column(
-                        config.name,
-                        table.name,
-                        column.name,
-                        column.dtype,
-                        nullable=column.nullable,
-                        is_primary_key=column.is_primary_key,
-                        description=column.description,
-                        semantic_type=column.semantic_type,
-                        ordinal=ordinal,
-                        locked=column.locked,
-                    )
+                    _upsert_discovered_column(store, config.name, table.name, column, ordinal)
                 done.append(table.name)
             for profile in profiles:
                 store.upsert_profile(
@@ -423,10 +442,8 @@ def ingest_tables(
                             dtype,
                             nullable=bool(c.get("is_nullable", True)),
                             is_primary_key=False,
-                            description=None,
-                            semantic_type=None,
                             ordinal=int(c.get("ordinal_position", ordinal)),
-                            locked=False,
+                            **_kept_edits(store, config.name, name, c["name"]),
                         )
                         col_stats = stats.get(c["name"])
                         if col_stats:

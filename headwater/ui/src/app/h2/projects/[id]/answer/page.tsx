@@ -23,6 +23,7 @@ import {
   type H2AnswersResult,
 } from "@/lib/h2api";
 import { HW2_COLOR } from "@/components/h2/readiness-ring";
+import { TrustNote } from "@/components/h2/trust-note";
 
 // Session cache of the last answer payload per project, so navigating back to
 // Answer doesn't redundantly re-run the pipeline (materialize + execute). A real
@@ -1068,7 +1069,7 @@ function JudgePanel({ answer }: { answer: H2AnswerDraft }) {
           detail={
             answer.statistical_pass
               ? `Evidence contracts pass (${answer.readiness_pct}% cleared).`
-              : "One or more evidence contracts failed."
+              : "One or more evidence contracts failed or could not be checked."
           }
         />
         <VerdictFactor
@@ -1467,6 +1468,7 @@ export default function AnswerPage() {
                 >
                   <QStatePill state={activeAnswer.state} />
                 </div>
+                <TrustNote trust={activeAnswer.trust} />
 
               </div>
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ import yaml
 
 from headwater.core.config import HeadwaterSettings
 from headwater.core.store import HeadwaterStore
+from headwater.services.h2_execute import execute_one, materialize_source
 from headwater.services.h2_project_relevance import (
     propose_relevance as _propose_relevance,
 )
@@ -24,6 +26,7 @@ from headwater.services.h2_project_types import (
 from headwater.services.h2_project_types import (
     slugify as _slugify,
 )
+from headwater.trust import extract_lineage
 
 
 def frame_project(
@@ -119,6 +122,65 @@ def propose_relevance(
     project_id: str,
 ):
     return _propose_relevance(store=store, project_id=project_id)
+
+
+class QueryFailedError(ValueError):
+    """The SQL to promote did not run."""
+
+
+def promote_query(store: HeadwaterStore, project_id: str, title: str, sql: str) -> str:
+    """Track an analyst's SQL as a question. Returns the question id.
+
+    The SQL runs once first, so a broken query is never stored as an answer.
+    """
+    source_name = store.get_project_sources(project_id)[0]["source_name"]
+    con, _ = materialize_source(store, source_name)
+    try:
+        result = execute_one(con, "adhoc", sql)
+    finally:
+        con.close()
+    if result.error:
+        raise QueryFailedError(result.error)
+
+    return track_query(store, project_id, title, sql)
+
+
+def query_question_id(project_id: str, sql: str) -> str:
+    """The same SQL always gets the same question."""
+    return f"{project_id}:user:{hashlib.sha1(sql.encode('utf-8')).hexdigest()[:8]}"
+
+
+def track_query(store: HeadwaterStore, project_id: str, title: str, sql: str) -> str:
+    """Store SQL as a question without running it. Returns the question id."""
+    source_name = store.get_project_sources(project_id)[0]["source_name"]
+    # What the SQL reads, for display and gap detection. The checks do not rely
+    # on this list: they read the SQL again each time.
+    catalog = {
+        t["name"]: [c["name"] for c in store.get_columns(source_name, t["name"])]
+        for t in store.get_tables(source_name)
+    }
+    needed_columns = sorted(extract_lineage(sql, catalog).columns)
+
+    question_id = query_question_id(project_id, sql)
+    store.upsert_question(
+        question_id,
+        project_id=project_id,
+        title=title,
+        question={
+            "title": title,
+            "reason": "Promoted from the SQL console by an analyst.",
+            "needed_columns": needed_columns,
+            "col_roles": {},
+            "answerability": "answerable",
+            "user_sql": sql,
+            "source": "user",
+        },
+        source_name=source_name,
+        status="draft",
+        answerability="answerable",
+        confidence=0.5,
+    )
+    return question_id
 
 
 def _write_project_spec(

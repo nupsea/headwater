@@ -32,6 +32,7 @@ from headwater.reasoning.types import (
     ProjectState,
     stable_hash,
 )
+from headwater.trust import DEFAULT_POLICY
 
 # The InputRef families a project's derived state depends on. Mirrors the parts
 # of ``project_input_fingerprint``.
@@ -40,7 +41,9 @@ _SCOPE = "project:scope"
 _COLUMNS = "project:columns"
 _CLAIMS = "project:claims"
 _RESOLVE = "project:resolve"
-_RELEVANCE_INPUTS = [_GOAL, _SCOPE, _COLUMNS, _CLAIMS, _RESOLVE]
+# Gap cards are not listed: ``propose_relevance`` does not read them, and they are
+# built from the questions it produces.
+_RELEVANCE_INPUTS = [_GOAL, _SCOPE, _COLUMNS, _CLAIMS]
 
 
 def _drop_volatile(row: dict[str, Any]) -> dict[str, Any]:
@@ -121,12 +124,12 @@ def _project_input(state: ProjectState, ref: InputRef) -> object:
         )
 
     if suffix == "resolve":
-        # Only user-facing resolve items count (derived answer_gap cards do not).
+        # Only user-facing resolve items count (cards derived from a decision do not).
         return sorted(
             (
                 {"id": r["id"], "status": r.get("status")}
                 for r in store.list_resolve_items(pid)
-                if r.get("issue_kind") != "answer_gap"
+                if r.get("issue_kind") not in ("answer_gap", "certification_revoked")
             ),
             key=lambda x: str(x["id"]),
         )
@@ -154,8 +157,12 @@ class RelevanceNode(BaseNode):
 
     def compute(self, state: ProjectState, ctx: NodeCtx) -> NodeResult:
         from headwater.services.h2_project import propose_relevance
+        from headwater.services.h2_resolve import build_resolve_cards
 
         propose_relevance(store=state.store, project_id=state.project_id)
+        # Gap cards follow from the questions and are an input of ``answers``.
+        # Build them here so that its own scan does not change its inputs.
+        build_resolve_cards(state.store, state.project_id)
         digest = _questions_digest(state.store, state.project_id)
         return NodeResult(output=digest)
 
@@ -185,6 +192,8 @@ class AnswersNode(BaseNode):
             # re-execute and re-verify answers against the new statistics.
             _SCOPE,
             f"param:run_judge:{int(self._run_judge)}",
+            # A new policy must re-decide, not reuse a result from the old one.
+            f"param:trust_policy:{DEFAULT_POLICY.version}",
         ]
 
     def compute(self, state: ProjectState, ctx: NodeCtx) -> NodeResult:

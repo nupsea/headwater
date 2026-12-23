@@ -12,6 +12,7 @@ import {
 } from "@/lib/h2api";
 import { ReadinessRing, HW2_COLOR } from "@/components/h2/readiness-ring";
 import { DataModelDiagram } from "@/components/h2/data-model";
+import { TrustNote } from "@/components/h2/trust-note";
 
 // ─── State pill ───────────────────────────────────────────────────────────────
 
@@ -87,7 +88,7 @@ function ContractRow({ contract }: { contract: H2Contract }) {
           marginTop: 1,
         }}
       >
-        {contract.passed ? "✓" : "×"}
+        {contract.passed ? "✓" : contract.status === "unknown" ? "?" : "×"}
       </span>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div
@@ -208,31 +209,7 @@ function QuestionVerdictRow({ question }: { question: H2QuestionReadiness }) {
           >
             {question.title || question.summary || question.question_id.split(":").pop()}
           </div>
-          {question.state === "draft" &&
-            resolutionPaths(question.contracts).length > 0 && (
-              <div
-                style={{
-                  font: "400 12px 'DM Sans', sans-serif",
-                  color: HW2_COLOR.muted,
-                  marginTop: 4,
-                  lineHeight: 1.5,
-                }}
-              >
-                <strong style={{ color: HW2_COLOR.ink2 }}>To certify: </strong>
-                {resolutionPaths(question.contracts)[0]}
-              </div>
-            )}
-          {question.state === "demoted" && (
-            <div
-              style={{
-                font: "400 12px 'DM Sans', sans-serif",
-                color: HW2_COLOR.bad,
-                marginTop: 4,
-              }}
-            >
-              Certification revoked — re-verify needed.
-            </div>
-          )}
+          <TrustNote trust={question.trust} />
         </div>
         <span
           style={{
@@ -659,7 +636,7 @@ export default function ReadinessPage() {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(3, 1fr)",
+            gridTemplateColumns: "repeat(4, 1fr)",
             gap: 12,
             marginBottom: 24,
           }}
@@ -674,6 +651,11 @@ export default function ReadinessPage() {
               label: "Draft",
               count: report.draft_count,
               color: HW2_COLOR.muted,
+            },
+            {
+              label: "Re-verify",
+              count: report.demoted_count,
+              color: HW2_COLOR.bad,
             },
             {
               label: "Can't answer",
@@ -738,10 +720,11 @@ export default function ReadinessPage() {
         }}
       >
         <strong style={{ color: HW2_COLOR.ink }}>The rule:</strong>{" "}
-        Certification is recomputed from facts — locked columns + lineage · no
-        blocking gap · structural integrity · no misleading items · consistent
-        definition · confident insight. Not from clicks.{" "}
-        <strong style={{ color: HW2_COLOR.ink }}>The badge is sacred.</strong>
+        Certified means every listed check passed on one source snapshot, the
+        query ran and returned rows, and the judge approved it.{" "}
+        <strong style={{ color: HW2_COLOR.ink }}>
+          It does not mean the answer is true.
+        </strong>
       </div>
 
       {/* Actions */}

@@ -1,17 +1,16 @@
-.PHONY: app api ui stop clean test lint fmt context-eval ui-build ci
+.PHONY: app api ui stop clean test bench lint fmt typecheck ui-build ci help
 
 # --- Run everything ---
 
-app: ## Start backend (port 8000) + frontend (port 3000)
+app: ui/node_modules ## Start backend (port 8000) + frontend (port 3000)
 	@echo "Starting Headwater..."
 	@echo "  Backend:  http://localhost:8000"
 	@echo "  Frontend: http://localhost:3000"
 	@echo "  API docs: http://localhost:8000/docs"
 	@echo ""
 	@trap 'kill 0' INT TERM; \
-	cd /Users/sethurama/DEV/LM/UTE/adm/headwater && \
 	uv run uvicorn headwater.api.app:app --host 0.0.0.0 --port 8000 --reload --log-level info 2>&1 | sed 's/^/[api] /' & \
-	cd /Users/sethurama/DEV/LM/UTE/adm/headwater/ui && npm run dev 2>&1 | sed 's/^/[ui]  /' & \
+	(cd ui && npm run dev) 2>&1 | sed 's/^/[ui]  /' & \
 	wait
 
 # --- Individual services ---
@@ -19,7 +18,7 @@ app: ## Start backend (port 8000) + frontend (port 3000)
 api: ## Start backend only (port 8000)
 	uv run uvicorn headwater.api.app:app --host 0.0.0.0 --port 8000 --reload --log-level info
 
-ui: ## Start frontend only (port 3000)
+ui: ui/node_modules ## Start frontend only (port 3000)
 	cd ui && npm run dev
 
 # --- Quality ---
@@ -27,19 +26,27 @@ ui: ## Start frontend only (port 3000)
 test: ## Run all Python tests
 	uv run pytest -v
 
+bench: ## Run the trust benchmark; fails if a target is missed
+	uv run python -m bench.run
+
 lint: ## Run ruff lint check
 	uv run ruff check .
 
 fmt: ## Auto-format with ruff
 	uv run ruff format .
 
-context-eval: ## Run cross-domain context evaluation
-	uv run headwater context-eval --min-category-score 1.0
+typecheck: ## Run pyright on the headwater package and the benchmark
+	uv run pyright headwater bench
 
-ui-build: ## Build the frontend
+# Reinstall UI packages only when the lock file changes.
+ui/node_modules: ui/package-lock.json
+	cd ui && npm ci
+	@touch ui/node_modules
+
+ui-build: ui/node_modules ## Build the frontend
 	cd ui && npm run build
 
-ci: lint test context-eval ui-build ## Run backend, context, and frontend checks
+ci: lint test bench ui-build ## Run backend and frontend checks
 
 # --- Cleanup ---
 

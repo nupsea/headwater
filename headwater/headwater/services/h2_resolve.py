@@ -19,7 +19,7 @@ from headwater.services.h2_duration import (
     detect_duration,
     is_temporal_duration_dtype,
 )
-from headwater.services.h2_readiness import _columns_with_satisfying_claim
+from headwater.trust import columns_with_satisfying_claim
 
 ResolveIssueKind = Literal[
     "enum_mapping_needed",
@@ -106,7 +106,7 @@ def build_resolve_cards(
     claims = store.list_semantic_claims(project_id)
     # Columns the analyst has already defined (locked / filled enum / definition)
     # are no longer surfaced as resolve work — the evidence clears them.
-    satisfied_cols = _columns_with_satisfying_claim(claims)
+    satisfied_cols = columns_with_satisfying_claim(claims)
     # Columns with a confirmed numeric derivation (e.g. a parsed duration). A
     # meaning-definition does NOT make a text measure aggregatable — only a
     # derivation does — so unusable-measure cards key off this set, not satisfaction.

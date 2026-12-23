@@ -1,6 +1,8 @@
 # Headwater 2 — Vision
 
-Status: Draft for alignment. Supersedes the source-centric framing of Headwater 1.
+Status: North star, still valid, with two changes from 2026-12-21. `HEADWATER_IMPLEMENTATION_PLAN.md`
+§0.4 (A3) and §2.3 define "certified". `HEADWATER_CONTEXT_SERVER.md` replaces the v3 query
+harness. Supersedes the source-centric framing of Headwater 1.
 Last updated: 2026-05-28
 
 > Change log (2026-05-28): readiness reframed as a **continuous, living credential**

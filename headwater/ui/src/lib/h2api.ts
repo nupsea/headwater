@@ -167,9 +167,22 @@ export interface H2Definition {
   title: string;
 }
 
+/** The recorded trust decision behind a badge. */
+export interface H2Trust {
+  state: "certified" | "draft" | "cannot_answer" | "demoted" | "unknown";
+  reasons: string[];
+  policy_version: string;
+  snapshot_id: string | null;
+  decided_at: string | null;
+  definition: string | null;
+  /** What the checks did not cover. */
+  limits: string[];
+}
+
 export interface H2Contract {
   contract_type: string;
   passed: boolean;
+  status: "pass" | "fail" | "unknown";
   note: string;
 }
 
@@ -181,6 +194,7 @@ export interface H2QuestionReadiness {
   title: string;
   needed_columns: string[];
   contracts: H2Contract[];
+  trust: H2Trust;
 }
 
 export interface H2ReadinessReport {
@@ -189,6 +203,7 @@ export interface H2ReadinessReport {
   source_snapshot_id: string | null;
   certified_count: number;
   draft_count: number;
+  demoted_count: number;
   cannot_answer_count: number;
   questions: H2QuestionReadiness[];
 }
@@ -227,6 +242,7 @@ export interface H2AnswerDraft {
   execution_error: string | null;
   /** column -> { raw code: human meaning } from resolved enum mappings. */
   value_labels?: Record<string, Record<string, string>>;
+  trust: H2Trust;
 }
 
 export interface H2AnswersResult {
@@ -492,6 +508,7 @@ export const h2 = {
         never_computed: boolean;
         impacted_count: number;
         last_recomputed_at: string | null;
+        trust: Record<string, H2Trust>;
       }>(`/projects/${id}/state`),
     recompute: (id: string) =>
       post<{

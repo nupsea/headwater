@@ -1,38 +1,22 @@
-"""Headwater 2 S14 — Continuous Certification.
+"""Continuous certification: the badge revokes itself, and says why.
 
-Re-evaluates readiness contracts against the current source state and
-auto-demotes certified questions when any contract now fails.
-
-The trust badge is alive: it revokes itself honestly with a reason and a
-reference to the source snapshot that caused the failure.
-
-Design:
-  - evaluate_and_certify() is the main entry point.  It runs all contracts
-    for every project question and compares the outcome to the stored verdict.
-  - A certified question that now has a failing contract is marked "demoted".
-  - Each demotion persists a revocation decision and opens a high-priority
-    Resolve card that names the prior certified snapshot and the breaking
-    contracts.
-  - Snapshot diff compares profile data (null rates, distinct counts,
-    top-value vocabulary) and relationship confidence between two snapshots.
-    The diff feeds into the contract re-evaluation for richer explanations.
-
-Vocabulary drift:  a new code value in a locked enum claim, or a previously
-known code value disappearing, is reported as a definition_consistent failure.
-
-Null rate drift:  a column whose null rate exceeds the structural_integrity
-threshold triggers a demotion if that column is needed by a certified question.
+:func:`evaluate_and_certify` re-decides every question from the current evidence with
+the same rule as every other caller (``headwater/trust``). This module adds what
+happens when a badge is lost: a ``demoted`` decision record, a high-priority Resolve
+card, and an explanation from the difference between the last two source snapshots
+(null rates and code values).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from headwater.core.store import HeadwaterStore
-from headwater.services.h2_readiness import evaluate_question
+from headwater.trust import DEFAULT_POLICY, EvidenceInputs, TrustDecision
 
-_HIGH_NULL_THRESHOLD = 0.50
+if TYPE_CHECKING:
+    from headwater.services.h2_trust import Settled
 
 
 @dataclass(slots=True)
@@ -74,156 +58,99 @@ class CertificationReport:
     demotions: list[DemotionRecord] = field(default_factory=list)
     newly_certified: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
+    still_certified: list[str] = field(default_factory=list)  # a subset of unchanged
 
 
 def evaluate_and_certify(
-    store: HeadwaterStore,
-    project_id: str,
+    store: HeadwaterStore, project_id: str, *, actor: str = "engine"
 ) -> CertificationReport:
-    """Re-evaluate all project questions against current source state.
+    """Re-decide every question and report which badges were lost or gained."""
+    from headwater.services.h2_trust import settle_from_store
 
-    Certified questions whose contracts now fail are demoted.
-    Previously-draft questions that now pass all contracts become certified.
-    Each state change is persisted and explained in a Resolve card.
-    """
-    project = store.get_project(project_id)
-    if project is None:
-        raise ValueError(f"Project '{project_id}' is not registered.")
-
-    project_sources = store.get_project_sources(project_id)
-    if not project_sources:
-        raise ValueError(f"Project '{project_id}' has no linked source.")
-
-    source_name = project_sources[0]["source_name"]
-    snapshot = store.get_latest_source_snapshot(source_name)
-    snapshot_id = snapshot["id"] if snapshot else None
-
-    # Load current profiles and claims
-    profiles = store.get_profiles(source_name)
-    claims = store.list_semantic_claims(project_id)
-    questions = store.list_questions(project_id)
-    resolve_items = store.list_resolve_items(project_id)
-
-    from headwater.services.h2_readiness import (
-        _FANOUT_RI_THRESHOLD,
-        _columns_with_satisfying_claim,
-    )
-
-    profile_map = {
-        f"{p['table_name']}.{p['column_name']}": p["profile"] for p in profiles
-    }
-    # Mirror evaluate_project_readiness exactly — certify re-checks the SAME
-    # contract inputs, otherwise a freshly certified question demotes on the
-    # next pass for reasons readiness never saw (a false revocation).
-    satisfied_cols = _columns_with_satisfying_claim(claims)
-    high_priority_open: set[str] = {
-        f"{r['payload'].get('table','')}.{r['payload'].get('column','')}"
-        for r in resolve_items
-        if r.get("priority") == "high" and r.get("status") == "open"
-        if r.get("payload", {}).get("column")
-    } - satisfied_cols
-    conflicting_cols: set[str] = _find_conflicting_claims(claims)
-    unmapped_code_cols: set[str] = {
-        f"{r['payload'].get('table','')}.{r['payload'].get('column','')}"
-        for r in resolve_items
-        if r.get("issue_kind") == "enum_mapping_needed" and r.get("status") == "open"
-        if r.get("payload", {}).get("column")
-    } - satisfied_cols
-    weak_joins: dict[tuple[str, str], float] = {}
-    for rel in store.get_relationships(source_name):
-        ri = rel.get("referential_integrity")
-        if ri is not None and float(ri) < _FANOUT_RI_THRESHOLD:
-            weak_joins[(rel["from_table"], rel["to_table"])] = float(ri)
-    profiled_tables = {p["table_name"] for p in profiles}
-    empty_tables: set[str] = {
-        t["name"]
-        for t in store.get_tables(source_name)
-        if int(t.get("row_count") or 0) == 0 and t["name"] in profiled_tables
-    }
-
-    # Compute snapshot diff for enriched explanations
-    prior_profiles = _load_prior_profiles(store, source_name, snapshot_id)
-    diff = _compute_diff(source_name, prior_profiles, profiles, snapshot_id)
-
+    evidence, results = settle_from_store(store, project_id, actor=actor)
+    diff = _latest_diff(store, evidence)
     report = CertificationReport(
         project_id=project_id,
-        source_snapshot_id=snapshot_id,
+        source_snapshot_id=evidence.snapshot_id,
         snapshot_diff=diff,
     )
-
-    for question in questions:
-        prior_verdict_id = f"{question['id']}:verdict:latest"
-        prior_verdict = store.get_readiness_verdict(prior_verdict_id)
-        prior_state = prior_verdict["state"] if prior_verdict else None
-
-        # The stored EDA insight contract is evidence, not derived state — pass
-        # it through or every certified question would demote to "unknown".
-        stored_contracts = store.list_readiness_contracts(question["id"])
-        eda_contract = next(
-            (
-                c
-                for c in stored_contracts
-                if c["contract_type"] == "insight_confidence"
-                and (c.get("evidence") or {}).get("status") != "unknown"
-            ),
-            None,
-        )
-        new_result = evaluate_question(
-            question=question,
-            profile_map=profile_map,
-            high_priority_open=high_priority_open,
-            conflicting_cols=conflicting_cols,
-            snapshot_id=snapshot_id,
-            eda_contract=eda_contract,
-            unmapped_code_cols=unmapped_code_cols,
-            weak_joins=weak_joins,
-            empty_tables=empty_tables,
-        )
-
-        # Persist updated verdict and contracts
-        _persist_verdict_and_contracts(store, new_result, question)
-
-        if prior_state == "certified" and new_result.state != "certified":
-            # Demotion: the trust badge revokes itself
-            breaking = [c.contract_type for c in new_result.contracts if not c.passed]
-            drift_explanation = _build_drift_explanation(breaking, diff, question)
-
-            demoted_verdict_id = f"{question['id']}:verdict:latest"
-            store.upsert_readiness_verdict(
-                demoted_verdict_id,
-                question_id=question["id"],
-                state="demoted",
-                readiness_pct=new_result.readiness_pct,
-                trust_bucket="gaps",
-                summary=_demotion_summary(
-                    prior_verdict, snapshot_id, breaking, drift_explanation
-                ),
-                source_snapshot_id=snapshot_id,
-            )
-            record = DemotionRecord(
-                question_id=question["id"],
-                question_title=question.get("title", question["id"]),
-                prior_state="certified",
-                prior_snapshot_id=(
-                    prior_verdict.get("source_snapshot_id") if prior_verdict else None
-                ),
-                prior_updated_at=(
-                    prior_verdict.get("updated_at") if prior_verdict else None
-                ),
-                to_snapshot_id=snapshot_id,
-                breaking_contracts=breaking,
-                drift_summary=drift_explanation,
-            )
-            report.demotions.append(record)
-            _persist_demotion_decision(store, question, record, prior_verdict)
-            _create_revocation_resolve_card(store, project_id, record)
-
-        elif prior_state != "certified" and new_result.state == "certified":
+    for question, _, settled in results:
+        if settled.lost_badge:
+            report.demotions.append(_demotion_record(question, settled, diff))
+        elif settled.gained_badge:
             report.newly_certified.append(question["id"])
         else:
             report.unchanged.append(question["id"])
-
+            if settled.decision.state == "certified":
+                report.still_certified.append(question["id"])
     return report
+
+
+def open_revocation(
+    store: HeadwaterStore,
+    question: dict[str, Any],
+    settled: Settled,
+    evidence: EvidenceInputs,
+) -> None:
+    """Record a lost badge. Open a Resolve card if a check really failed.
+
+    When the only change is that an input moved after the judge's review, there is
+    nothing to resolve: the user runs certification again.
+    """
+    record = _demotion_record(question, settled, _latest_diff(store, evidence))
+    store.record_decision(
+        artifact_type="question",
+        artifact_id=question["id"],
+        action="demoted",
+        reason=record.drift_summary,
+        payload={
+            "prior_state": record.prior_state,
+            "prior_snapshot_id": record.prior_snapshot_id,
+            "prior_updated_at": record.prior_updated_at,
+            "to_snapshot_id": record.to_snapshot_id,
+            "breaking_contracts": record.breaking_contracts,
+        },
+    )
+    if not settled.decision.only_needs_judge:
+        _create_revocation_resolve_card(store, evidence.project_id, record)
+
+
+def close_revocation(store: HeadwaterStore, project_id: str, question_id: str) -> None:
+    """Resolve the revocation card of a question that is certified again."""
+    card_id = f"{project_id}:revocation:{question_id}"
+    store.con.execute(
+        "UPDATE resolve_items SET status = 'resolved', updated_at = datetime('now') "
+        "WHERE id = ? AND status = 'open'",
+        (card_id,),
+    )
+    store.con.commit()
+
+
+def _latest_diff(store: HeadwaterStore, evidence: EvidenceInputs) -> SnapshotDiff:
+    source = evidence.source_name
+    return _compute_diff(
+        source,
+        _load_prior_profiles(store, source, evidence.snapshot_id),
+        store.get_profiles(source),
+        evidence.snapshot_id,
+    )
+
+
+def _demotion_record(
+    question: dict[str, Any], settled: Settled, diff: SnapshotDiff
+) -> DemotionRecord:
+    decision, prior = settled.decision, settled.prior
+    breaking = [c.contract_type for c in decision.contracts if not c.passed]
+    return DemotionRecord(
+        question_id=question["id"],
+        question_title=question.get("title", question["id"]),
+        prior_state="certified",
+        prior_snapshot_id=prior.snapshot_id if prior else None,
+        prior_updated_at=prior.decided_at if prior else None,
+        to_snapshot_id=decision.snapshot_id,
+        breaking_contracts=breaking,
+        drift_summary=_drift_explanation(decision, diff),
+    )
 
 
 # ── Snapshot diff ─────────────────────────────────────────────────────────────
@@ -237,7 +164,7 @@ def compute_snapshot_diff(
         """
         SELECT id FROM source_snapshots
          WHERE source_name = ?
-         ORDER BY captured_at DESC, id DESC
+         ORDER BY captured_at DESC, rowid DESC
          LIMIT 2
         """,
         (source_name,),
@@ -290,7 +217,7 @@ def _compute_diff(
         # Null rate increase
         from_null = float(from_prof.get("null_rate") or 0.0)
         to_null = float(to_prof.get("null_rate") or 0.0)
-        if to_null >= _HIGH_NULL_THRESHOLD and to_null > from_null + 0.05:
+        if to_null >= DEFAULT_POLICY.high_null and to_null > from_null + 0.05:
             drifts.append(ProfileDrift(
                 table_name=table_name,
                 column_name=col_name,
@@ -349,7 +276,7 @@ def _load_prior_profiles(
         """
         SELECT id FROM source_snapshots
          WHERE source_name = ? AND id != ?
-         ORDER BY captured_at DESC, id DESC
+         ORDER BY captured_at DESC, rowid DESC
          LIMIT 1
         """,
         (source_name, current_snapshot_id or ""),
@@ -385,108 +312,16 @@ def _profiles_for_snapshot(
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _find_conflicting_claims(claims: list[dict[str, Any]]) -> set[str]:
-    from collections import defaultdict
-
-    col_claims: dict[str, list[str]] = defaultdict(list)
-    for c in claims:
-        if c.get("table_name") and c.get("column_name"):
-            key = f"{c['table_name']}.{c['column_name']}"
-            col_claims[key].append(c.get("status", ""))
-    return {
-        key
-        for key, statuses in col_claims.items()
-        if "locked" in statuses and len(set(statuses)) > 1
-    }
-
-
-def _build_drift_explanation(
-    breaking_contracts: list[str],
-    diff: SnapshotDiff,
-    question: dict[str, Any],
-) -> str:
-    needed = set(question.get("question", {}).get("needed_columns") or [])
-    if not diff.profile_drifts:
-        return f"Contracts failed: {', '.join(breaking_contracts)}."
-    relevant = [
+def _drift_explanation(decision: TrustDecision, diff: SnapshotDiff) -> str:
+    """Why the badge was lost, plus the data change behind it when there is one."""
+    lineage = next((c for c in decision.contracts if c.contract_type == "lineage_known"), None)
+    columns = set((lineage.evidence.get("columns") if lineage else None) or [])
+    drifts = [
         d.description
         for d in diff.profile_drifts
-        if any(d.table_name in col and d.column_name in col for col in needed)
-        or any(f"{d.table_name}.{d.column_name}" in col for col in needed)
+        if f"{d.table_name}.{d.column_name}" in columns
     ]
-    if not relevant:
-        relevant = [d.description for d in diff.profile_drifts[:2]]
-    if relevant:
-        return "; ".join(relevant)
-    return f"Contracts failed: {', '.join(breaking_contracts)}."
-
-
-def _demotion_summary(
-    prior_verdict: dict[str, Any] | None,
-    new_snapshot_id: str | None,
-    breaking: list[str],
-    drift: str,
-) -> str:
-    prior_snap = prior_verdict.get("source_snapshot_id") if prior_verdict else None
-    prior_date = (prior_verdict.get("updated_at") or "")[:10] if prior_verdict else "unknown"
-    lines = [
-        f"Demoted from certified (was: snapshot `{prior_snap}`, {prior_date}).",
-        f"Current snapshot: `{new_snapshot_id}`.",
-        f"Breaking contracts: {', '.join(breaking)}.",
-    ]
-    if drift:
-        lines.append(f"Drift detected: {drift}")
-    return " ".join(lines)
-
-
-def _persist_verdict_and_contracts(
-    store: HeadwaterStore,
-    result: Any,
-    question: dict[str, Any],
-) -> None:
-    from headwater.services.h2_readiness import _trust_bucket
-
-    verdict_id = f"{question['id']}:verdict:latest"
-    store.upsert_readiness_verdict(
-        verdict_id,
-        question_id=question["id"],
-        state=result.state,
-        readiness_pct=result.readiness_pct,
-        trust_bucket=_trust_bucket(result.state, result.readiness_pct),
-        summary=result.summary,
-        source_snapshot_id=result.source_snapshot_id,
-    )
-    for contract in result.contracts:
-        store.upsert_readiness_contract(
-            f"{question['id']}:contract:{contract.contract_type}",
-            question_id=question["id"],
-            contract_type=contract.contract_type,
-            passed=contract.passed,
-            note=contract.note,
-            evidence=contract.evidence,
-            snapshot_id=result.source_snapshot_id,
-        )
-
-
-def _persist_demotion_decision(
-    store: HeadwaterStore,
-    question: dict[str, Any],
-    record: DemotionRecord,
-    prior_verdict: dict[str, Any] | None,
-) -> None:
-    store.record_decision(
-        artifact_type="question",
-        artifact_id=question["id"],
-        action="demoted",
-        reason=record.drift_summary,
-        payload={
-            "prior_state": record.prior_state,
-            "prior_snapshot_id": record.prior_snapshot_id,
-            "prior_updated_at": record.prior_updated_at,
-            "to_snapshot_id": record.to_snapshot_id,
-            "breaking_contracts": record.breaking_contracts,
-        },
-    )
+    return " ".join([*decision.reasons[:3], *drifts[:2]])
 
 
 def _create_revocation_resolve_card(

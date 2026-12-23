@@ -1,6 +1,7 @@
 # Headwater 2 — Guided Workflow & UX Flows
 
-Status: Draft for vetting. Companion to VISION / PERSONAS / AUDIT / BUILD.
+Status: Reference for the five-stage workflow, which is built. New UI features are frozen
+until the decision gate (`HEADWATER_IMPLEMENTATION_PLAN.md` §0.3). Companion to VISION / PERSONAS / AUDIT / BUILD.
 Grounded in the radiology "registration workflow" project, naked-data blind read.
 This must be vetted before implementation (see [[feedback_design_first_workflow]]).
 Aligned 2026-05-28 to the updated vision: continuous certification (the loop),

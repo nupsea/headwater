@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from headwater.core.store import HeadwaterStore
+from headwater.services.h2_trust import question_lineage
 
 _COVERAGE_POOR_THRESHOLD = 0.20   # null_rate ≥ 20 % is notable
 _COVERAGE_CRITICAL_THRESHOLD = 0.50  # ≥ 50 % is a blocker
@@ -492,8 +493,12 @@ def _update_insight_confidence(
     """
     critical_col_refs = {f.col_ref.lower() for f in report.critical_findings}
 
+    catalog = {
+        t["name"]: [c["name"] for c in store.get_columns(source_name, t["name"])]
+        for t in store.get_tables(source_name)
+    }
     for question in questions:
-        needed = [c.lower() for c in (question.get("question", {}).get("needed_columns") or [])]
+        needed = sorted(c.lower() for c in question_lineage(question, None, catalog).columns)
         critical_hits = [c for c in needed if c in critical_col_refs]
         relevant = [f for f in report.findings if f.col_ref.lower() in needed]
         passed = not critical_hits

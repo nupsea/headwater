@@ -1,22 +1,15 @@
 """Headwater 2 pipeline orchestration — the recompute spine.
 
-This is the single place where two-factor certification happens.  An answer is
-``certified`` only when BOTH gates pass:
+Runs a project's questions end to end: draft SQL, execute it, ask the LLM judge, and
+hand the evidence to the trust core. The trust core (``headwater/trust``) sets the
+state with one rule; this module only collects the evidence and labels the result.
 
-  1. Statistical readiness contracts (see ``h2_readiness``) — the data *can*
-     support the answer (columns profiled, no blocking gaps, acceptable nulls,
-     consistent definitions, EDA insight confidence).
-  2. The LLM judge (see ``analyzer.judge``) — the generated SQL and its executed
-     result *do* answer the question without misinterpretation.
+``FinalizedAnswer.trust`` holds the decision. ``FinalizedAnswer.state`` is a display
+label derived from it:
 
-Neither gate is weakened by the other.  If the judge is unavailable (no local
-model running) or unsure, the answer holds at ``doubtful`` — it never certifies
-without an explicit judge approval.
-
-Final answer states (the three buckets the UI shows):
-  - ``certified``     statistics pass AND judge approves; shows real data + chart
-  - ``doubtful``      executed, but a gate did not clear; shows SQL + reasons
-  - ``cannot_answer`` the question was flagged unanswerable; shows guidance only
+  - ``certified`` / ``cannot_answer``  same as the decision
+  - ``pending``   everything holds except that the judge has not reviewed it
+  - ``doubtful``  a check failed, the query failed, or the judge said no
 
 Raw result rows are returned for display only and are never persisted to the
 metadata store nor sent to the LLM (invariant I-3).
@@ -35,12 +28,24 @@ from headwater.analyzer.llm import LLMProvider, get_provider
 from headwater.core.config import HeadwaterSettings, get_settings
 from headwater.core.store import HeadwaterStore
 from headwater.services.h2_execute import ExecutedResult, execute_answers
-from headwater.services.h2_readiness import (
-    QuestionReadiness,
-    evaluate_project_readiness,
+from headwater.services.h2_trust import (
+    Assessment,
+    assess,
+    settle,
+    stored_judge,
+    trust_envelope,
+)
+from headwater.trust import (
+    EvidenceInputs,
+    ExecutionEvidence,
+    JudgeEvidence,
+    TrustDecision,
+    gather_evidence,
+    latest_decision,
+    readiness_pct,
 )
 
-FinalState = str  # "certified" | "doubtful" | "cannot_answer"
+FinalState = str  # "certified" | "pending" | "doubtful" | "cannot_answer"
 
 
 @dataclass(slots=True)
@@ -77,6 +82,8 @@ class FinalizedAnswer:
     # column -> {raw code: human meaning}, from locked enum_mapping claims.
     # Display-only: the SQL still groups on raw codes; the UI relabels output.
     value_labels: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The recorded trust decision. ``state`` above is only a label for it.
+    trust: TrustDecision | None = None
 
 
 @dataclass(slots=True)
@@ -85,6 +92,7 @@ class FinalizedProject:
     source_name: str
     source_snapshot_id: str | None
     answers: list[FinalizedAnswer] = field(default_factory=list)
+    limits: list[str] = field(default_factory=list)
 
     @property
     def certified_count(self) -> int:
@@ -147,14 +155,18 @@ def finalize_project_answers(
 
     run_eda(store, project_id)
 
+    # Likewise the gap scan: "no gaps" must never mean "nobody looked".
+    from headwater.services.h2_resolve import build_resolve_cards
+
+    build_resolve_cards(store, project_id)
+
     # 1. Draft SQL + chart specs (also persists answer artifacts).
     drafts = draft_project_answers(store, project_id)
     draft_by_q = {d.question_id: d for d in drafts.answers}
 
-    # 2. Statistical readiness (persists verdicts/contracts).
-    readiness = evaluate_project_readiness(store, project_id)
-    readiness_by_q = {q.question_id: q for q in readiness.questions}
-    snapshot_id = readiness.source_snapshot_id
+    # 2. The evidence for the checks, read once for the whole pass.
+    evidence = gather_evidence(store, project_id)
+    snapshot_id = evidence.snapshot_id
 
     # 3. Execute every answerable draft once against a freshly materialized source.
     exec_items: list[tuple[str, str | None]] = [
@@ -176,6 +188,7 @@ def finalize_project_answers(
         project_id=project_id,
         source_name=source_name,
         source_snapshot_id=snapshot_id,
+        limits=evidence.limits,
     )
 
     # One fingerprint for the whole pass: stamps fresh judge verdicts and decides
@@ -188,16 +201,14 @@ def finalize_project_answers(
             continue  # user-curated out — excluded from answers
         qid = question["id"]
         draft = draft_by_q.get(qid)
-        readiness_q = readiness_by_q.get(qid)
         finalized = _finalize_one(
             store=store,
             question=question,
             draft=draft,
-            readiness_q=readiness_q,
+            evidence=evidence,
             executed=executed.get(qid),
             role_map=role_map,
             provider=provider,
-            snapshot_id=snapshot_id,
             run_judge=run_judge,
             value_labels=value_labels,
             current_fingerprint=current_fp,
@@ -245,11 +256,10 @@ def _finalize_one(
     store: HeadwaterStore,
     question: dict[str, Any],
     draft: Any,
-    readiness_q: QuestionReadiness | None,
+    evidence: EvidenceInputs,
     executed: ExecutedResult | None,
     role_map: dict[str, dict[str, Any]],
     provider: LLMProvider | None,
-    snapshot_id: str | None,
     run_judge: bool = True,
     value_labels: dict[str, dict[str, str]] | None = None,
     current_fingerprint: str | None = None,
@@ -257,10 +267,12 @@ def _finalize_one(
     qid = question["id"]
     title = question.get("title", qid)
     q_payload = question.get("question") or {}
-    answerability = question.get("answerability", "answerable")
+    sql_text = draft.sql_text if draft else None
+    assessment = assess(question, sql_text, evidence)
 
-    # Unanswerable questions never reach the two-factor gate.
-    if answerability == "cannot_answer" or (draft and draft.state == "cannot_answer"):
+    # Unanswerable questions have no evidence to weigh.
+    if not assessment.answerable:
+        settled = settle(store, question, assessment, evidence, execution=None, judge=None)
         fa = FinalizedAnswer(
             question_id=qid,
             question_title=title,
@@ -268,33 +280,17 @@ def _finalize_one(
             sql_text=None,
             chart_spec={},
             caveats=[q_payload.get("reason") or ""],
-            source_snapshot_id=snapshot_id,
+            source_snapshot_id=evidence.snapshot_id,
+            trust=settled.decision,
         )
         _persist(store, fa)
         return fa
 
-    sql_text = draft.sql_text if draft else None
     chart_spec = dict(draft.chart_spec) if draft else {}
     caveats = list(draft.caveats) if draft else []
-    readiness_pct = readiness_q.readiness_pct if readiness_q else 0
-    is_user_query = bool(q_payload.get("user_sql"))
-    statistical_pass = bool(
-        readiness_q and all(c.passed for c in readiness_q.contracts) and readiness_q.contracts
-    )
-
-    columns: list[str] = []
-    rows: list[dict[str, Any]] = []
-    row_count = 0
-    truncated = False
-    result_stats: dict[str, Any] = {}
-    execution_error: str | None = None
-    if executed is not None:
-        columns = executed.columns
-        rows = executed.rows
-        row_count = executed.row_count
-        truncated = executed.truncated
-        result_stats = executed.stats
-        execution_error = executed.error
+    columns = executed.columns if executed else []
+    rows = executed.rows if executed else []
+    result_stats = executed.stats if executed else {}
 
     # Carry only the enum maps for columns this answer actually returns.
     answer_labels = {
@@ -303,92 +299,37 @@ def _finalize_one(
         if value_labels and col in value_labels
     }
 
-    # A query that ran but returned ZERO rows produced no evidence — it cannot
-    # certify (fail closed) and there is nothing to chart. It is reported as a
-    # doubt, not silently presented as an empty answer.
-    executed_ok = bool(
-        executed is not None
-        and executed.ok
-        and (executed.sql_text is None or executed.row_count > 0)
-    )
-    # A promoted console query has no template-derived contracts, so its
-    # statistical factor is simply "did the analyst's SQL execute cleanly". The
-    # judge still independently gates whether it answers the question. We also
-    # infer a chart from the shape of the result so it reads as an answer.
-    if is_user_query:
+    execution = _execution_evidence(executed, assessment, evidence)
+    executed_ok = bool(execution and execution.ok)
+    # A promoted console query has no template chart; read it off the result shape.
+    if q_payload.get("user_sql") and executed_ok and not chart_spec:
         from headwater.services.h2_insight import infer_chart_spec
 
-        statistical_pass = executed_ok
-        if executed_ok and not chart_spec:
-            chart_spec = infer_chart_spec(columns, rows)
-    # The judge can evaluate any answer that actually executed — it assesses
-    # whether the SQL answers the question, independent of statistical readiness.
-    can_judge = bool(executed_ok and sql_text)
-    # Eligible to certify on the statistics factor (the fast path's "pending").
-    stat_ready = bool(statistical_pass and can_judge)
+        chart_spec = infer_chart_spec(columns, rows)
 
-    # Gate 2: the judge.  On the fast path (run_judge=False) we do NOT re-run the
-    # model; instead we rehydrate any verdict already stored for this answer so it
-    # persists across navigation/recompute.  A stored verdict produced against the
-    # current inputs is honored (and can certify); one produced against older
-    # inputs comes back "stale" so the UI prompts a re-run.  Neither path ever
-    # certifies without a real judge approval — the two-factor invariant holds.
-    judged_fingerprint: str | None = None
-    # A verdict already produced against the *current* inputs is the source of
-    # truth either way: the fast path rehydrates it, and recertify honors it
-    # rather than re-judging.  This keeps certification stable — re-running the
-    # judge never re-litigates (and a non-deterministic model never flips) an
-    # answer already decided for these inputs.  The model is invoked only for
-    # answers that lack a fresh verdict (never judged, or stale after an input
-    # change), and only when run_judge is set.
-    stored = _rehydrate_judge(store, qid, current_fingerprint)
-    if stored.available:
-        judge_result = stored
-        judged_fingerprint = current_fingerprint
-        state = _final_state(
-            statistical_pass=statistical_pass,
-            executed_ok=executed_ok,
-            judge=judge_result,
+    # A verdict given for the current inputs is honored on every path, so a
+    # non-deterministic model cannot flip a decided answer. The model runs only
+    # for answers without one, and only when run_judge is set.
+    judge = stored_judge(store, qid, current_fingerprint)
+    if run_judge and executed_ok and not judge.available:
+        judge = _run_judge(
+            provider,
+            title=title,
+            reason=q_payload.get("reason") or "",
+            sql_text=sql_text,
+            columns=_judge_columns(sorted(assessment.lineage.columns), role_map),
+            result_stats=result_stats,
+            fingerprint=current_fingerprint,
         )
-    elif not run_judge:
-        # Fast path, no fresh verdict: pending (never run) or stale (inputs moved).
-        judge_result = stored
-        state = "pending" if stat_ready else "doubtful"
-    else:
-        judge_result = JudgeResult(
-            verdict="unavailable", confidence=0.0, reasons=[], available=False
-        )
-        if can_judge and provider is not None:
-            judge_cols = _judge_columns(q_payload.get("needed_columns") or [], role_map)
-            judge_result = judge_answer(
-                provider,
-                question_title=title,
-                question_reason=q_payload.get("reason") or "",
-                sql_text=sql_text,
-                columns=judge_cols,
-                result_stats=result_stats,
-            )
-        if judge_result.available:
-            # A real, fresh verdict — stamp the fingerprint and apply the gate.
-            judged_fingerprint = current_fingerprint
-            state = _final_state(
-                statistical_pass=statistical_pass,
-                executed_ok=executed_ok,
-                judge=judge_result,
-            )
-        else:
-            # The model could not produce a verdict (outage / nothing to judge).
-            # Never demote: hold pending if stat-ready, else doubtful.  A prior
-            # real verdict, if any, was already honored above.
-            state = "pending" if stat_ready else "doubtful"
 
+    decision = settle(
+        store, question, assessment, evidence, execution=execution, judge=judge
+    ).decision
+    state = _display_state(decision)
     if state == "doubtful":
-        caveats = caveats + _doubt_reasons(
-            statistical_pass=statistical_pass,
-            readiness_q=readiness_q,
-            executed=executed,
-            judge=judge_result,
-        )
+        # "Not reviewed yet" is not a doubt about the answer itself.
+        skip_judge = not judge.available and judge.verdict != "unavailable"
+        caveats += decision.reasons[:-1] if skip_judge else decision.reasons
 
     # State the takeaway in plain English (deterministic, from the executed rows).
     from headwater.services.h2_insight import summarize_answer
@@ -400,12 +341,9 @@ def _finalize_one(
         value_labels=answer_labels,
         title=title,
     )
-
+    pct = readiness_pct(assessment.contracts)
     confidence, confidence_breakdown = _answer_confidence(
-        executed_ok=executed_ok,
-        readiness_q=readiness_q,
-        result_stats=result_stats,
-        judge=judge_result,
+        executed_ok=executed_ok, readiness=pct, result_stats=result_stats, judge=judge
     )
 
     fa = FinalizedAnswer(
@@ -418,72 +356,76 @@ def _finalize_one(
         rows=rows,
         finding_headline=finding.headline if finding else "",
         finding_support=finding.support if finding else "",
-        row_count=row_count,
-        truncated=truncated,
+        row_count=executed.row_count if executed else 0,
+        truncated=executed.truncated if executed else False,
         result_stats=result_stats,
-        readiness_pct=readiness_pct,
-        statistical_pass=statistical_pass,
-        judge_verdict=judge_result.verdict,
-        judge_confidence=judge_result.confidence,
-        judge_reasons=judge_result.reasons,
+        readiness_pct=pct,
+        statistical_pass=decision.contracts_pass,
+        judge_verdict=judge.verdict,
+        judge_confidence=judge.confidence,
+        judge_reasons=list(judge.reasons),
         caveats=[c for c in caveats if c],
-        execution_error=execution_error,
+        execution_error=executed.error if executed else None,
         value_labels=answer_labels,
-        source_snapshot_id=snapshot_id,
-        judged_fingerprint=judged_fingerprint,
+        source_snapshot_id=evidence.snapshot_id,
+        judged_fingerprint=judge.judged_inputs_hash,
         display_confidence=confidence,
         confidence_breakdown=confidence_breakdown,
+        trust=decision,
     )
     _persist(store, fa)
     return fa
 
 
-def _rehydrate_judge(
-    store: HeadwaterStore, question_id: str, current_fingerprint: str | None
-) -> JudgeResult:
-    """Reconstruct the last judge verdict for an answer from the stored contract.
-
-    The fast path never calls the model; this is how a verdict the judge already
-    produced survives navigation and recompute (the central-truth principle: a
-    computed verdict lives in the store and every view reflects it).
-
-      - no stored verdict        -> "pending"  (genuinely not run yet)
-      - stored, inputs unchanged -> the verdict itself, available=True (honored)
-      - stored, inputs changed   -> "stale"    (UI offers "Re-run certification")
-    """
-    contract = next(
-        (
-            c
-            for c in store.list_readiness_contracts(question_id)
-            if c.get("contract_type") == "judge_verdict"
-        ),
-        None,
-    )
-    if contract is None:
-        return JudgeResult(verdict="pending", confidence=0.0, reasons=[], available=False)
-    ev = contract.get("evidence") or {}
-    verdict = ev.get("verdict") or "pending"
-    if verdict in ("pending", "unavailable", "stale"):
-        return JudgeResult(verdict="pending", confidence=0.0, reasons=[], available=False)
-    if ev.get("judged_fingerprint") != current_fingerprint:
-        return JudgeResult(verdict="stale", confidence=0.0, reasons=[], available=False)
-    return JudgeResult(
-        verdict=verdict,
-        confidence=float(ev.get("confidence") or 0.0),
-        reasons=list(ev.get("reasons") or []),
-        available=True,
+def _execution_evidence(
+    executed: ExecutedResult | None, assessment: Assessment, evidence: EvidenceInputs
+) -> ExecutionEvidence | None:
+    if executed is None or not executed.sql_text:
+        return None
+    return ExecutionEvidence(
+        ran=executed.ok,
+        row_count=executed.row_count,
+        error=executed.error,
+        sql_hash=assessment.sql_hash,
+        snapshot_id=evidence.snapshot_id,
     )
 
 
-def _final_state(
-    *, statistical_pass: bool, executed_ok: bool, judge: JudgeResult
-) -> FinalState:
-    """Two-factor gate. Certified requires statistics AND judge approval."""
-    if not statistical_pass or not executed_ok:
-        return "doubtful"
-    if judge.approves:
-        return "certified"
-    return "doubtful"
+def _run_judge(
+    provider: LLMProvider | None,
+    *,
+    title: str,
+    reason: str,
+    sql_text: str | None,
+    columns: list[dict[str, Any]],
+    result_stats: dict[str, Any],
+    fingerprint: str | None,
+) -> JudgeEvidence:
+    """Ask the model. No model, or nothing to judge, gives ``unavailable``."""
+    if provider is None or not sql_text:
+        return JudgeEvidence(available=False, approves=False, verdict="unavailable")
+    result: JudgeResult = judge_answer(
+        provider,
+        question_title=title,
+        question_reason=reason,
+        sql_text=sql_text,
+        columns=columns,
+        result_stats=result_stats,
+    )
+    return JudgeEvidence(
+        available=result.available,
+        approves=result.available and result.approves,
+        verdict=result.verdict,
+        confidence=result.confidence,
+        reasons=tuple(result.reasons),
+        judged_inputs_hash=fingerprint if result.available else None,
+    )
+
+
+def _display_state(decision: TrustDecision) -> FinalState:
+    if decision.state in ("certified", "cannot_answer"):
+        return decision.state
+    return "pending" if decision.only_needs_judge else "doubtful"
 
 
 def _result_completeness(result_stats: dict[str, Any]) -> float | None:
@@ -513,9 +455,9 @@ def _result_completeness(result_stats: dict[str, Any]) -> float | None:
 def _answer_confidence(
     *,
     executed_ok: bool,
-    readiness_q: QuestionReadiness | None,
+    readiness: int | None,
     result_stats: dict[str, Any],
-    judge: JudgeResult,
+    judge: JudgeEvidence,
 ) -> tuple[float, dict[str, float]]:
     """A *calculated* 0..1 confidence, blended from real, domain-agnostic signals.
 
@@ -534,8 +476,8 @@ def _answer_confidence(
         return 0.0, {}
     comps: dict[str, float] = {}
     weights: dict[str, float] = {}
-    if readiness_q is not None and readiness_q.contracts:
-        comps["readiness"] = round(readiness_q.readiness_pct / 100.0, 2)
+    if readiness is not None:
+        comps["readiness"] = round(readiness / 100.0, 2)
         weights["readiness"] = 1.0
     completeness = _result_completeness(result_stats)
     if completeness is not None:
@@ -548,42 +490,6 @@ def _answer_confidence(
     total = sum(weights.values())
     score = sum(comps[k] * weights[k] for k in weights) / total if total else 0.0
     return round(score, 2), comps
-
-
-def _doubt_reasons(
-    *,
-    statistical_pass: bool,
-    readiness_q: QuestionReadiness | None,
-    executed: ExecutedResult | None,
-    judge: JudgeResult,
-) -> list[str]:
-    reasons: list[str] = []
-    if not statistical_pass and readiness_q:
-        failed = [c.note for c in readiness_q.contracts if not c.passed]
-        reasons.extend(failed[:2])
-    if executed is not None and executed.error:
-        reasons.append(f"Query failed to execute: {executed.error}")
-    elif executed is not None and executed.sql_text and executed.row_count == 0:
-        # The query ran and returned nothing — there is no evidence to certify
-        # and nothing to chart. Usually an empty source table or an over-strict
-        # filter; say so instead of presenting a silently blank answer.
-        reasons.append(
-            "Query executed but returned no rows — the source table may be "
-            "empty, or the filter excludes everything. Check the table's row "
-            "count in the catalog."
-        )
-    if not judge.approves:
-        if judge.available:
-            reasons.append(f"Judge withheld certification ({judge.verdict}).")
-            reasons.extend(judge.reasons[:2])
-        elif judge.verdict == "unavailable":
-            # A genuine provider failure (only set after run_judge attempted it);
-            # the fast path leaves the judge "pending" and says nothing here.
-            reasons.append(
-                "LLM judge unavailable — start a local model "
-                "(e.g. `ollama pull qwen2.5:14b-instruct`) to certify."
-            )
-    return reasons
 
 
 def _judge_columns(
@@ -603,23 +509,10 @@ def _judge_columns(
 
 
 def _persist(store: HeadwaterStore, fa: FinalizedAnswer) -> None:
-    """Persist the final verdict, the judge contract, and the answer state.
+    """Persist the judge contract and the answer artifact. Never raw rows.
 
-    Only summaries and verdicts are stored — never raw rows.
+    The trust state itself is recorded by the ledger (``h2_trust.settle``).
     """
-    from headwater.services.h2_readiness import _trust_bucket
-
-    verdict_id = f"{fa.question_id}:verdict:latest"
-    store.upsert_readiness_verdict(
-        verdict_id,
-        question_id=fa.question_id,
-        state=fa.state,
-        readiness_pct=fa.readiness_pct,
-        trust_bucket=_trust_bucket(fa.state, fa.readiness_pct),  # type: ignore[arg-type]
-        summary=_verdict_summary(fa),
-        source_snapshot_id=fa.source_snapshot_id,
-    )
-
     # Persist the judge result as a contract for audit/display — but only when we
     # hold an authoritative verdict (a fresh run, or a rehydrated valid one).
     # On the fast path with a pending/stale judge, leave the stored verdict alone
@@ -652,20 +545,6 @@ def _persist(store: HeadwaterStore, fa: FinalizedAnswer) -> None:
         certified_at=certified_at,
         source_snapshot_id=fa.source_snapshot_id,
     )
-
-
-def _verdict_summary(fa: FinalizedAnswer) -> str:
-    if fa.state == "certified":
-        return (
-            f"Certified — statistics pass and the judge approved "
-            f"({fa.judge_confidence:.0%} confidence)."
-        )
-    if fa.state == "cannot_answer":
-        return "Cannot answer with the current data."
-    if fa.state == "pending":
-        return "Statistics pass — awaiting LLM judge. Run certification to verify."
-    reasons = "; ".join(fa.caveats[:2]) if fa.caveats else "a verification gate did not clear"
-    return f"Doubtful — {reasons}."
 
 
 # ── Recompute spine (staged) ──────────────────────────────────────────────────
@@ -731,15 +610,15 @@ def project_input_fingerprint(store: HeadwaterStore, project_id: str) -> str:
         ),
         key=lambda x: str(x["id"]),
     )
-    # Only *user-facing* resolve items count as inputs.  ``answer_gap`` cards are
-    # derived — finalize opens/closes them as a side effect of judging — so
+    # Only *user-facing* resolve items count as inputs. ``answer_gap`` and
+    # ``certification_revoked`` cards are side effects of deciding a state, so
     # including them here would feed derived state back into the staleness hash,
     # making a just-computed judge verdict look stale on the very next load.
     payload["resolve"] = sorted(
         (
             {"id": r["id"], "status": r.get("status")}
             for r in store.list_resolve_items(project_id)
-            if r.get("issue_kind") != "answer_gap"
+            if r.get("issue_kind") not in ("answer_gap", "certification_revoked")
         ),
         key=lambda x: str(x["id"]),
     )
@@ -764,7 +643,16 @@ def get_project_state(store: HeadwaterStore, project_id: str) -> dict[str, Any]:
     current = project_input_fingerprint(store, project_id)
     row = store.get_pipeline_state(project_id)
     last_hash = row.get("last_input_hash") if row else None
+    sources = [ps["source_name"] for ps in store.get_project_sources(project_id)]
+    limits = EvidenceInputs(
+        project_id, sources[0] if sources else "", extra_sources_ignored=tuple(sources[1:])
+    ).limits
     return {
+        "trust": {
+            q["id"]: trust_envelope(latest_decision(store, q["id"]), limits)
+            for q in store.list_questions(project_id)
+            if q.get("status") != "dropped"
+        },
         "project_id": project_id,
         "stale": last_hash != current,
         "never_computed": row is None,
