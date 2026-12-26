@@ -10,13 +10,7 @@ from pathlib import Path
 
 from headwater.core.store import HeadwaterStore
 from headwater.services.h2_eda import run_eda
-from headwater.services.h2_execute import (
-    ExecutedResult,
-    execute_answers,
-    execute_one,
-    is_local_source,
-    materialize_source,
-)
+from headwater.services.h2_execute import count_rows
 from headwater.services.h2_pipeline import project_input_fingerprint
 from headwater.services.h2_project import query_question_id, track_query
 from headwater.services.h2_resolve import build_resolve_cards
@@ -28,6 +22,11 @@ from headwater.trust import (
     gather_evidence,
     latest_decision,
 )
+
+# Limits on SQL from outside the app. Only the row count is kept, so a capped
+# count still tells the checks what they need: whether the query returned rows.
+MAX_ROWS_COUNTED = 100_000
+QUERY_SECONDS = 60
 
 
 @contextmanager
@@ -57,6 +56,7 @@ class Verification:
     lineage: Lineage
     executed: bool
     limits: list[str]
+    rows_capped: bool = False
 
 
 def verify_sql(
@@ -67,11 +67,14 @@ def verify_sql(
     title: str = "Query to verify",
     dry_run: bool = True,
     actor: str = "engine",
+    ran: ExecutionEvidence | None = None,
 ) -> Verification:
     """Decide the trust state of ``sql``. The judge is not run.
 
     ``dry_run`` only plans the query. Otherwise it runs, and only the row count is kept.
-    The decision is written to ``store``: pass a ``scratch_copy`` to leave no trace.
+    ``ran`` is the outcome of an earlier run: if it was on the same snapshot and SQL,
+    the query is not run again. The decision is written to ``store``: pass a ``scratch_copy`` to
+    leave no trace.
     """
     evidence = gather_evidence(store, project_id)  # also validates the project
     sql = sql.strip().rstrip(";").strip()
@@ -86,12 +89,26 @@ def verify_sql(
     question = next(q for q in store.list_questions(project_id) if q["id"] == question_id)
     assessment = assess(question, sql, evidence)
 
-    executed = False
+    executed, capped = False, False
     execution = stored_execution(latest_decision(store, question_id), assessment, evidence)
-    if assessment.lineage.parse_error is None:  # exactly one SELECT, and nothing else
-        result = _run(store, evidence.source_name, question_id, sql, dry_run=dry_run)
+    if ran is not None and (ran.snapshot_id, ran.sql_hash) == (
+        evidence.snapshot_id,
+        assessment.sql_hash,
+    ):
+        execution, executed = ran, True
+    elif assessment.lineage.parse_error is None:  # exactly one SELECT, and nothing else
+        result = count_rows(
+            store,
+            evidence.source_name,
+            question_id,
+            sql,
+            max_rows=MAX_ROWS_COUNTED,
+            seconds=QUERY_SECONDS,
+            dry_run=dry_run,
+        )
         executed = not dry_run
         if result is not None and (executed or result.error):
+            capped = result.truncated
             execution = ExecutionEvidence(
                 ran=result.ok,
                 row_count=result.row_count,
@@ -104,26 +121,5 @@ def verify_sql(
         store, question, assessment, evidence, execution=execution, judge=judge, actor=actor
     )
     return Verification(
-        question_id, settled.decision, assessment.lineage, executed, evidence.limits
+        question_id, settled.decision, assessment.lineage, executed, evidence.limits, capped
     )
-
-
-def _run(
-    store: HeadwaterStore, source_name: str, question_id: str, sql: str, *, dry_run: bool
-) -> ExecutedResult | None:
-    if not is_local_source(store, source_name):
-        # A warehouse query costs money, so a dry run does not touch the warehouse.
-        return None if dry_run else execute_answers(store, source_name, [(question_id, sql)])[
-            question_id
-        ]
-    try:
-        con, _ = materialize_source(store, source_name)
-    except Exception as exc:
-        return ExecutedResult(question_id=question_id, sql_text=sql, error=str(exc))
-    try:
-        # The data is in memory now. The query must not read files or reach the network.
-        con.execute("SET enable_external_access = false")
-        con.execute("SET lock_configuration = true")
-        return execute_one(con, question_id, f"EXPLAIN {sql}" if dry_run else sql)
-    finally:
-        con.close()

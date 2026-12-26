@@ -15,6 +15,7 @@ import pytest
 from headwater.core.config import HeadwaterSettings, get_settings
 from headwater.core.store import HeadwaterStore
 from headwater.services.h2_execute import (
+    count_rows,
     execute_answers,
     query_source,
     sample_text_columns,
@@ -59,8 +60,10 @@ class StubWarehouseConnector:
                 k in str(col["data_type"]).lower()
                 for k in ("int", "decimal", "numeric", "double", "float", "date", "time")
             )
-            mm = f'MIN("{name}"), MAX("{name}")' if numeric else (
-                f'MIN(CAST("{name}" AS VARCHAR)), MAX(CAST("{name}" AS VARCHAR))'
+            mm = (
+                f'MIN("{name}"), MAX("{name}")'
+                if numeric
+                else (f'MIN(CAST("{name}" AS VARCHAR)), MAX(CAST("{name}" AS VARCHAR))')
             )
             non_null, dist, lo, hi = self._con.execute(
                 f'SELECT COUNT("{name}"), COUNT(DISTINCT "{name}"), {mm} FROM "{bare}"'
@@ -273,3 +276,43 @@ def test_reasoning_engine_recompute_on_warehouse(warehouse, tmp_path, monkeypatc
     # silent emptiness is not).
     assert warehouse.list_questions("p_wh")
     get_settings.cache_clear()
+
+
+class RecordingConnector(StubWarehouseConnector):
+    def __init__(self, db_path: str) -> None:
+        super().__init__(db_path)
+        self.sent: list[str] = []
+        self.timeouts: list[int] = []
+
+    def set_statement_timeout(self, seconds: int) -> None:
+        self.timeouts.append(seconds)
+
+    def execute_readonly(self, sql: str):
+        self.sent.append(sql)
+        return super().execute_readonly(sql)
+
+
+def test_counting_rows_on_a_warehouse_is_capped_and_timed(warehouse, tmp_path, monkeypatch):
+    import headwater.services.h2_execute as h2_execute_mod
+
+    connector = RecordingConnector(str(tmp_path / "wh.duckdb"))
+    monkeypatch.setattr(h2_execute_mod, "get_connector", lambda _t: connector)
+
+    sql = "SELECT * FROM data.subscriptions -- a comment"
+    got = count_rows(warehouse, "wh", "q", sql, max_rows=2, seconds=7)
+    assert got is not None
+    assert (got.row_count, got.truncated, got.rows, got.error) == (2, True, [], None)
+    assert connector.sent == [f"{sql}\nLIMIT 3"] and connector.timeouts == [7]
+
+    # A LIMIT the query has is kept, and a dry run sends nothing.
+    limited = "SELECT * FROM data.events LIMIT 1"
+    got = count_rows(warehouse, "wh", "q", limited, max_rows=5, seconds=7)
+    assert got is not None and (got.row_count, got.truncated) == (1, False)
+    assert connector.sent[-1] == limited
+    assert count_rows(warehouse, "wh", "q", sql, max_rows=2, seconds=7, dry_run=True) is None
+    assert len(connector.sent) == 2
+
+    # A larger LIMIT of its own does not lift the cap.
+    got = count_rows(warehouse, "wh", "q", f"{limited}000", max_rows=1, seconds=7)
+    assert got is not None and (got.row_count, got.truncated) == (1, True)
+    assert connector.sent[-1].endswith(") AS headwater_limited LIMIT 2")

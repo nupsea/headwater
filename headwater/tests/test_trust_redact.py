@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from headwater.trust import is_sensitive, redact_error, redact_profile
+from headwater.trust import is_sensitive, redact_error, redact_profile, redact_sql
 
 PROFILE = {
     "column_name": "segment",
@@ -31,11 +31,18 @@ PROFILE = {
         ("x", "Email", {}),
         ("x", None, {"detected_pattern": "email"}),
         ("x", None, {"detected_pattern": "phone"}),
+        ("patient_id", None, {}),
+        ("mrn", None, {}),
+        ("diagnosis", None, {}),
+        ("report_text", None, {}),
+        ("findings", None, {}),
+        ("x", None, {"uniqueness_ratio": 0.9}),  # mostly different values: free text
     ],
 )
 def test_sensitive_columns_send_counts_only(column, kind, extra):
     got = redact_profile({**PROFILE, **extra}, kind, column=column)
-    assert got == {"null_rate": 0.1, "distinct_count": 3, "values_hidden": True}
+    counts = {k: v for k, v in extra.items() if k == "uniqueness_ratio"}  # a count: sent
+    assert got == {"null_rate": 0.1, "distinct_count": 3, **counts, "values_hidden": True}
 
 
 def test_other_columns_send_common_values_only():
@@ -72,3 +79,34 @@ def test_errors_about_data_do_not_quote_it(error, shown):
 def test_errors_about_the_sql_stay_useful():
     error = 'Binder Error: Referenced column "nope" not found\nLINE 1: ...'
     assert redact_error(error) == 'Binder Error: Referenced column "nope" not found'
+
+
+def test_unique_numbers_are_not_free_text():
+    assert not is_sensitive("amount", None, {"dtype": "double", "uniqueness_ratio": 0.9})
+
+
+@pytest.mark.parametrize(
+    ("sql", "shown"),
+    [
+        (
+            "SELECT region, COUNT(*) FROM c WHERE email = 'ada@x.org' AND region = 'north'",
+            "SELECT region, COUNT(*) FROM c WHERE email = '***' AND region = 'north'",
+        ),
+        (
+            "SELECT 1 FROM c WHERE c.contact IN ('ada', 'bob') OR LOWER(email) LIKE '%ada%'",
+            "SELECT 1 FROM c WHERE c.contact IN ('***', '***') OR LOWER(email) LIKE '***'",
+        ),
+        (
+            "SELECT CASE WHEN email = 'ada' THEN 1 END FROM c",
+            "SELECT CASE WHEN email = '***' THEN 1 END FROM c",
+        ),
+        (
+            "SELECT region FROM c WHERE region = 'north'",
+            "SELECT region FROM c WHERE region = 'north'",
+        ),
+        ("SELEC 'ada' FROM", "SELEC '***' FROM"),
+        (None, None),
+    ],
+)
+def test_sql_does_not_show_values_of_sensitive_columns(sql, shown):
+    assert redact_sql(sql, {"email", "Contact"}) == shown

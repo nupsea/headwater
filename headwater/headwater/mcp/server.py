@@ -29,6 +29,7 @@ from headwater.trust import (
     is_sensitive,
     redact_error,
     redact_profile,
+    redact_sql,
 )
 
 _INSTRUCTIONS = """\
@@ -81,7 +82,8 @@ def build_server(db_path: Path, *, record: bool = False) -> MCPServer:
         """Check a SELECT against the project's evidence, and say what to fix.
 
         dry_run=true only plans the query. dry_run=false also runs it, which is needed
-        before it can pass every check. Rows are never returned. A new query stays
+        before it can pass every check. Rows are never returned: only their number,
+        counted up to 100,000. A query is stopped after 60 seconds. A new query stays
         "draft" until the user has the judge review it in Headwater.
         """
         if not sql.strip():
@@ -96,7 +98,8 @@ def build_server(db_path: Path, *, record: bool = False) -> MCPServer:
             real = HeadwaterStore(db_path)
             try:
                 real.init()
-                verify_sql(real, project_id, sql, dry_run=False, actor="mcp")
+                # Saves what the copy found. The query is not run a second time.
+                verify_sql(real, project_id, sql, dry_run=False, actor="mcp", ran=execution)
             finally:
                 real.close()
         decision = result.decision
@@ -112,6 +115,7 @@ def build_server(db_path: Path, *, record: bool = False) -> MCPServer:
             ),
             executed=result.executed,
             row_count=execution.row_count if execution and execution.ran else None,
+            row_count_capped=result.rows_capped,
             recorded=recorded,
             question_id=(
                 result.question_id if recorded or result.question_id in known else None
@@ -246,7 +250,7 @@ def _status(
             s.QuestionStatus(
                 question_id=q["id"],
                 title=q["title"],
-                sql=question_sql(store, q),
+                sql=redact_sql(question_sql(store, q), {k.split(".")[-1] for k in sensitive}),
                 trust=_trust(latest, limits, sensitive),
                 checks=_checks(latest, sensitive) if latest else [],
                 history=[

@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import contextlib
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
 import duckdb
 import polars as pl
+from sqlglot import exp, parse_one
+from sqlglot.errors import SqlglotError
 
 from headwater.connectors.registry import get_connector
 from headwater.core.models import SourceConfig
@@ -62,11 +65,6 @@ def _schema_name(source_name: str) -> str:
     # Mirror the transform used by h2_source.discover_and_persist so the
     # schema/table names match what discovery recorded.
     return source_name.replace("-", "_").replace(".", "_")
-
-
-def is_local_source(store: HeadwaterStore, source_name: str) -> bool:
-    """True if queries run on an in-memory copy of the source, not on a warehouse."""
-    return str((store.get_source(source_name) or {}).get("type")) in _MATERIALIZABLE
 
 
 def materialize_source(
@@ -240,6 +238,118 @@ def query_source(
         return _execute_pushdown_one(connector, "adhoc", sql_text)
     finally:
         _close_quietly(connector)
+
+
+def count_rows(
+    store: HeadwaterStore,
+    source_name: str,
+    question_id: str,
+    sql: str,
+    *,
+    max_rows: int,
+    seconds: int,
+    dry_run: bool = False,
+) -> ExecutedResult | None:
+    """Run SQL that someone outside the app wrote, keeping only how many rows it returns.
+
+    Counting stops after ``max_rows`` (``truncated`` is then set) and the query stops
+    after about ``seconds``. A local source runs with file and network access turned
+    off. ``dry_run`` only plans the query, and returns None for a warehouse: a
+    warehouse query costs money, so a dry run does not touch it.
+    """
+    src = store.get_source(source_name)
+    if src is None:
+        raise ValueError(f"Source '{source_name}' not found.")
+    if _is_warehouse(src):
+        if dry_run:
+            return None
+        return _count_on_warehouse(src, question_id, sql, max_rows, seconds)
+    try:
+        con, _ = materialize_source(store, source_name)
+    except Exception as exc:
+        return _all_failed([(question_id, sql)], exc)[question_id]
+    try:
+        # The data is in memory now. The query must not read files or reach the network.
+        con.execute("SET enable_external_access = false")
+        con.execute("SET lock_configuration = true")
+        if dry_run:
+            return execute_one(con, question_id, f"EXPLAIN {sql}")
+        return _count_locally(con, question_id, sql, max_rows, seconds)
+    finally:
+        con.close()
+
+
+def _count_locally(
+    con: duckdb.DuckDBPyConnection, question_id: str, sql: str, max_rows: int, seconds: int
+) -> ExecutedResult:
+    # Batch by batch, so a large result is never held in memory.
+    timer = threading.Timer(seconds, con.interrupt)
+    timer.start()
+    count = 0
+    try:
+        for batch in con.execute(sql).to_arrow_reader(10_000):
+            count += batch.num_rows
+            if count > max_rows:
+                break
+    except duckdb.InterruptException:
+        return ExecutedResult(question_id, sql, error=_too_slow(seconds))
+    except Exception as exc:
+        if not timer.is_alive():  # interrupted while the rows were being read
+            return ExecutedResult(question_id, sql, error=_too_slow(seconds))
+        return ExecutedResult(question_id, sql, error=str(exc))
+    finally:
+        timer.cancel()
+    return ExecutedResult(
+        question_id, sql, row_count=min(count, max_rows), truncated=count > max_rows
+    )
+
+
+def _count_on_warehouse(
+    src: dict[str, Any], question_id: str, sql: str, max_rows: int, seconds: int
+) -> ExecutedResult:
+    try:
+        connector = _warehouse_connector(src)
+    except Exception as exc:
+        return _all_failed([(question_id, sql)], exc)[question_id]
+    try:
+        set_timeout = getattr(connector, "set_statement_timeout", None)
+        if callable(set_timeout):
+            set_timeout(seconds)
+        table = connector.execute_readonly(_with_row_limit(sql, max_rows + 1))
+    except Exception as exc:
+        from headwater.core.redaction import redact_secrets
+
+        error = redact_secrets(str(exc)) or exc.__class__.__name__
+        return ExecutedResult(question_id, sql, error=error)
+    finally:
+        _close_quietly(connector)
+    count = int(table.num_rows)
+    return ExecutedResult(
+        question_id, sql, row_count=min(count, max_rows), truncated=count > max_rows
+    )
+
+
+def _with_row_limit(sql: str, limit: int) -> str:
+    """``sql`` returning at most ``limit`` rows.
+
+    A LIMIT is added at the end rather than around a subquery, which some warehouses
+    refuse when two result columns share a name. Only a query with a larger LIMIT of
+    its own is wrapped. Newlines, because ``sql`` may end in a comment.
+    """
+    try:
+        own = parse_one(sql, dialect="duckdb").args.get("limit")
+    except SqlglotError:
+        own = None  # still send a LIMIT: a wrong guess only fails the query
+    if own is None:
+        return f"{sql}\nLIMIT {limit}"
+    value = own.expression
+    if isinstance(value, exp.Literal) and value.is_int and int(value.name) <= limit:
+        return sql
+    return f"SELECT * FROM (\n{sql}\n) AS headwater_limited LIMIT {limit}"
+
+
+def _too_slow(seconds: int) -> str:
+    return f"Timeout Error: stopped after {seconds} s. Make the query cheaper, or aggregate first."
 
 
 def execute_answers(

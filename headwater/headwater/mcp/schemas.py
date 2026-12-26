@@ -71,6 +71,9 @@ class QueryVerification(BaseModel):
     lineage: SqlLineage
     executed: bool
     row_count: int | None = Field(description="Number of result rows. The rows are never sent.")
+    row_count_capped: bool = Field(
+        default=False, description="True: counting stopped, and there are more rows."
+    )
     recorded: bool
     question_id: str | None = Field(description="Set if this query is tracked in the project.")
 

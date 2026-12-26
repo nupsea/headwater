@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from mcp import Client
 
+import headwater.services.h2_verify as h2_verify
 from bench import defects
 from bench.cases import CASES, FUEL_BY_TYPE, Case
 from bench.datasets import GENERATORS, Dataset, Table, clinic_events, ecommerce, fleet
@@ -164,11 +165,14 @@ def test_no_value_of_a_sensitive_column_in_any_response():
         db = path.parent / "h2_metadata.db"
         replies = [call(db, "get_context")]
         replies += [call(db, "verify_query", sql=q, dry_run=False) for q in queries]
-        for q in queries[:2]:
+        # A value the SQL itself compares a sensitive column with.
+        recorded = [*queries[:2], f"SELECT AVG(amount) FROM people WHERE contact = '{secret}'"]
+        for q in recorded:
             call(db, "verify_query", record=True, sql=q, dry_run=False)
         replies.append(call(db, "certification_status"))
     text = str(replies)
     assert "full_name" in text and "Conversion Error" in text
+    assert "contact = '***'" in text  # the recorded SQL is shown, without the value
     assert any(f["check"] == "definition_consistent" for f in replies[2]["findings"])
     for value in (secret, "Ada", "K1", "K2"):
         assert value not in text
@@ -231,3 +235,52 @@ def test_context_describes_the_project():
     assert "north" in columns["region"]["profile"]["common_values"]
     assert columns["order_id"]["profile"]["values_hidden"]
     assert "does not mean the answer is true" in got["badge_definition"]
+
+
+def test_recording_runs_the_query_once(monkeypatch):
+    runs: list[str] = []
+    count_rows = h2_verify.count_rows
+    monkeypatch.setattr(
+        h2_verify, "count_rows", lambda *a, **k: runs.append(a[3]) or count_rows(*a, **k)
+    )
+    with project(fleet(1)) as (store, _, path):
+        got = call(
+            path.parent / "h2_metadata.db",
+            "verify_query",
+            record=True,
+            sql=FUEL_BY_TYPE,
+            dry_run=False,
+        )
+        assert got["recorded"] and got["row_count"] == 4
+        assert len(runs) == 1
+        [decision] = store.list_trust_decisions(got["question_id"])
+        assert decision["actor"] == "mcp"
+
+
+def test_a_large_result_is_counted_up_to_a_limit(monkeypatch):
+    monkeypatch.setattr(h2_verify, "MAX_ROWS_COUNTED", 3)
+    with project(ecommerce(1)) as (_, _, path):
+        db = path.parent / "h2_metadata.db"
+        got = call(db, "verify_query", sql="SELECT order_id FROM orders", dry_run=False)
+        assert (got["row_count"], got["row_count_capped"]) == (3, True)
+        got = call(db, "verify_query", sql="SELECT order_id FROM orders LIMIT 2", dry_run=False)
+        assert (got["row_count"], got["row_count_capped"]) == (2, False)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM orders a, orders b, orders c",  # slow to compute
+        "SELECT a.order_id FROM orders a, orders b, orders c",  # slow to read
+    ],
+)
+def test_a_slow_query_is_stopped(monkeypatch, sql):
+    monkeypatch.setattr(h2_verify, "QUERY_SECONDS", 1)
+    monkeypatch.setattr(h2_verify, "MAX_ROWS_COUNTED", 10**15)
+    with project(ecommerce(1)) as (_, _, path):
+        got = call(path.parent / "h2_metadata.db", "verify_query", sql=sql, dry_run=False)
+    assert got["row_count"] is None and got["trust"]["state"] == "draft"
+    [stopped] = [f for f in got["findings"] if f["check"] == "execution"]
+    assert (
+        stopped["severity"] == "blocker" and "Timeout Error: stopped after 1 s" in stopped["reason"]
+    )

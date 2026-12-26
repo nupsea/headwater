@@ -22,12 +22,13 @@ from headwater.trust.evidence import (
 from headwater.trust.ledger import history, latest_decision, record_decision, summarize
 from headwater.trust.lineage import JoinRef, Lineage, SelectRef, extract_lineage
 from headwater.trust.policy import BADGE_DEFINITION, DEFAULT_POLICY, TrustPolicy
-from headwater.trust.redact import is_sensitive, redact_error, redact_profile
+from headwater.trust.redact import is_sensitive, redact_error, redact_profile, redact_sql
 
 __all__ = [
     "is_sensitive",
     "redact_error",
     "redact_profile",
+    "redact_sql",
     "BADGE_DEFINITION",
     "DEFAULT_POLICY",
     "ContractResult",
